@@ -211,8 +211,8 @@ impl Ppu {
             0x39 => {
                 let v = self.vram_buf as u8;
                 if self.vmain & 0x80 == 0 {
-                    self.vram_inc();
                     self.reload_vram_buf();
+                    self.vram_inc();
                 }
                 self.ppu1_bus = v;
                 v
@@ -220,8 +220,8 @@ impl Ppu {
             0x3A => {
                 let v = (self.vram_buf >> 8) as u8;
                 if self.vmain & 0x80 != 0 {
-                    self.vram_inc();
                     self.reload_vram_buf();
+                    self.vram_inc();
                 }
                 self.ppu1_bus = v;
                 v

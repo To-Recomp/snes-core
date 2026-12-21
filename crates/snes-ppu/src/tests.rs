@@ -717,21 +717,25 @@ fn vram_increment_and_prefetch_buffer() {
         p.write(0x19, (v >> 8) as u8);
     }
     assert_eq!(&p.vram[0x10..0x13], &[0x1111, 0x2222, 0x3333]);
-    // Reads go through a prefetch buffer loaded on VMADD write.
+    // VMADD write prefetches vram[A]. A read returns the buffer, then refills it from the
+    // current (pre-increment) address and increments, so the first read repeats the word.
     p.write(0x16, 0x10);
     p.write(0x17, 0x00);
     assert_eq!(p.read(0x39, 0xFF), 0x11); // low read, no increment (increment on high)
     assert_eq!(p.read(0x3A, 0xFF), 0x11);
+    assert_eq!(p.read(0x39, 0xFF), 0x11);
+    assert_eq!(p.read(0x3A, 0xFF), 0x11);
     assert_eq!(p.read(0x39, 0xFF), 0x22);
     assert_eq!(p.read(0x3A, 0xFF), 0x22);
     assert_eq!(p.read(0x3A, 0xFF), 0x33);
-    // Increment on low, step 32: buffer holds the old address' data until the next read
+    // Increment on low, step 32.
     p.write(0x15, 0x01);
     p.write(0x16, 0x10);
     p.write(0x17, 0x00);
     p.vram[0x30] = 0xAABB;
     assert_eq!(p.read(0x39, 0), 0x11);
     assert_eq!(p.vmadd, 0x30);
+    assert_eq!(p.read(0x39, 0), 0x11);
     assert_eq!(p.read(0x39, 0), 0xBB);
     // Writes do not touch the prefetch buffer.
     p.write(0x16, 0x40);
@@ -874,4 +878,26 @@ fn render_rows_land_in_the_right_framebuffer_row_and_visible_lines() {
     assert_eq!(p.visible_lines(), 224);
     p.write(0x33, 4);
     assert_eq!(p.visible_lines(), 239);
+}
+
+/// DMA from VRAM as games do it: set VMADD, read $2139/$213A once to discard the stale word, then stream.
+/// The stream must be vram[A], vram[A+1], ... with no shift (a save/restore round trip must not drift).
+#[test]
+fn vram_dma_read_after_dummy_read_is_not_shifted() {
+    let mut p = new();
+    p.write(0x15, 0x80);
+    p.write(0x16, 0x00);
+    p.write(0x17, 0x40);
+    for i in 0..8u16 {
+        p.write(0x18, i as u8 + 1);
+        p.write(0x19, 0x10 + i as u8);
+    }
+    p.write(0x16, 0x00);
+    p.write(0x17, 0x40);
+    p.read(0x39, 0);
+    p.read(0x3A, 0);
+    for i in 0..8u16 {
+        assert_eq!(p.read(0x39, 0), i as u8 + 1, "low {i}");
+        assert_eq!(p.read(0x3A, 0), 0x10 + i as u8, "high {i}");
+    }
 }
