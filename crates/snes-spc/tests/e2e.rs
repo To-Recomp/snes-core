@@ -1,0 +1,157 @@
+//! Main-CPU-side simulation: IPL upload of an SPC program that plays a looping
+//! BRR sample, then checks the produced audio.
+use snes_spc::Spc;
+
+/// Run the SPC until `port` reads `want` (bounded).
+fn wait_port(spc: &mut Spc, port: u8, want: u8) {
+    for _ in 0..100_000 {
+        if spc.cpu_read(port) == want {
+            return;
+        }
+        spc.run(8);
+    }
+    panic!("timeout waiting for port{port}=={want:#x}, got {:#x}", spc.cpu_read(port));
+}
+
+/// Documented IPL protocol as seen from the main CPU.
+fn upload(spc: &mut Spc, blocks: &[(u16, &[u8])], entry: u16) {
+    wait_port(spc, 0, 0xAA);
+    wait_port(spc, 1, 0xBB);
+    let mut cmd = 0xCCu8;
+    for (dest, data) in blocks {
+        spc.cpu_write(2, *dest as u8);
+        spc.cpu_write(3, (*dest >> 8) as u8);
+        spc.cpu_write(1, 1);
+        spc.cpu_write(0, cmd);
+        wait_port(spc, 0, cmd);
+        for (i, b) in data.iter().enumerate() {
+            spc.cpu_write(1, *b);
+            spc.cpu_write(0, i as u8);
+            wait_port(spc, 0, i as u8);
+        }
+        // next command value: last index + 2 (never equal to the pending counter)
+        cmd = (data.len() as u8).wrapping_add(1);
+    }
+    spc.cpu_write(2, entry as u8);
+    spc.cpu_write(3, (entry >> 8) as u8);
+    spc.cpu_write(1, 0);
+    spc.cpu_write(0, cmd);
+    wait_port(spc, 0, cmd);
+}
+
+fn dsp_set(prog: &mut Vec<u8>, reg: u8, v: u8) {
+    prog.extend_from_slice(&[0x8F, reg, 0xF2, 0x8F, v, 0xF3]); // MOV $F2,#reg ; MOV $F3,#v
+}
+
+/// A 16-sample looping BRR block: 8 samples high, 8 samples low (range 10, filter 0).
+fn brr_square() -> [u8; 9] {
+    [0xA3, 0x77, 0x77, 0x77, 0x77, 0x99, 0x99, 0x99, 0x99]
+}
+
+fn play(pitch: u16, vol_l: u8, vol_r: u8, samples: usize) -> Vec<i16> {
+    let mut spc = Spc::new();
+    let mut prog = Vec::new();
+    for (r, v) in [
+        (0x6C, 0x20), // FLG: unmuted, echo writes off
+        (0x0C, 0x7F),
+        (0x1C, 0x7F),
+        (0x5D, 0x03), // DIR = $0300
+        (0x04, 0x00), // SRCN
+        (0x00, vol_l),
+        (0x01, vol_r),
+        (0x02, pitch as u8),
+        (0x03, (pitch >> 8) as u8),
+        (0x05, 0x00), // ADSR off
+        (0x07, 0x7F), // GAIN direct
+        (0x4C, 0x01), // KON voice 0
+    ] {
+        dsp_set(&mut prog, r, v);
+    }
+    prog.extend_from_slice(&[0x2F, 0xFE]); // BRA $
+    let dir = [0x00, 0x04, 0x00, 0x04];
+    upload(&mut spc, &[(0x0200, &prog), (0x0300, &dir), (0x0400, &brr_square())], 0x0200);
+    // IPL is replaced by the uploaded program; discard audio up to now.
+    let mut out = Vec::new();
+    spc.take_audio(&mut out);
+    out.clear();
+    spc.run(32 * (samples as u32 + 64));
+    spc.take_audio(&mut out);
+    out
+}
+
+#[test]
+fn ipl_signature_and_upload_land_in_ram() {
+    let mut spc = Spc::new();
+    spc.run(2000);
+    assert_eq!((spc.cpu_read(0), spc.cpu_read(1)), (0xAA, 0xBB));
+    let data: Vec<u8> = (0..300u32).map(|i| (i * 7 + 3) as u8).collect();
+    upload(&mut spc, &[(0x0500, &data), (0x0300, &[1, 2, 3])], 0x0200);
+    assert_eq!(&spc.ram()[0x500..0x500 + 300], &data[..]);
+    assert_eq!(&spc.ram()[0x300..0x303], &[1, 2, 3]);
+    spc.run(100);
+    // jumped to $0200 (RAM there is zero = NOPs)
+    assert!(spc.cpu.pc >= 0x0200 && spc.cpu.pc < 0x0300);
+}
+
+#[test]
+fn looping_sample_is_periodic_and_balanced() {
+    // pitch $0800 = half rate: the 16-sample loop lasts 32 output samples
+    let out = play(0x0800, 0x60, 0x30, 600);
+    assert!(out.len() >= 2 * 600);
+    let l: Vec<i32> = out.chunks(2).map(|c| c[0] as i32).collect();
+    let r: Vec<i32> = out.chunks(2).map(|c| c[1] as i32).collect();
+    assert!(l.iter().any(|&s| s.abs() > 1000), "audio is silent");
+    // skip the first samples (upload leftovers / key-on delay), then exactly periodic
+    let w = &l[100..];
+    let period = (1..200).find(|&p| (0..w.len() - p).all(|i| w[i] == w[i + p])).expect("not periodic");
+    assert_eq!(period, 32);
+    // balance follows the voice volumes ($60:$30 = 2:1)
+    let peak_l = l.iter().map(|s| s.abs()).max().unwrap() as f64;
+    let peak_r = r.iter().map(|s| s.abs()).max().unwrap() as f64;
+    let ratio = peak_l / peak_r;
+    assert!((ratio - 2.0).abs() < 0.05, "ratio {ratio}");
+    // sign: square wave has both polarities
+    assert!(l.iter().any(|&s| s > 1000) && l.iter().any(|&s| s < -1000));
+}
+
+#[test]
+fn pitch_scales_period() {
+    let out = play(0x1000, 0x7F, 0x7F, 300);
+    let l: Vec<i32> = out.chunks(2).map(|c| c[0] as i32).collect();
+    let w = &l[100..];
+    let period = (1..100).find(|&p| (0..w.len() - p).all(|i| w[i] == w[i + p])).unwrap();
+    assert_eq!(period, 16);
+    // negative right volume inverts that channel
+    let out = play(0x1000, 0x40, 0xC0, 200);
+    let (l, r) = (out[2 * 120] as i32, out[2 * 120 + 1] as i32);
+    assert!(l.abs() > 500 && (l + r).abs() <= 2, "l={l} r={r}");
+}
+
+#[test]
+fn timers_and_ports() {
+    // uploaded program: enable timer 2 (64 kHz) with target 4, loop copying port0 -> port1
+    // and the timer counter ($FF) -> port2
+    let mut spc = Spc::new();
+    let prog: Vec<u8> = vec![
+        0x8F, 0x04, 0xFC, // MOV $FC,#4
+        0x8F, 0x04, 0xF1, // MOV $F1,#$04 (timer 2 on; IPL stays mapped off? bit7 cleared)
+        0xE4, 0xF4, // loop: MOV A,$F4
+        0xC4, 0xF5, // MOV $F5,A
+        0xE4, 0xFF, // MOV A,$FF (clears)
+        0x60, // CLRC
+        0x84, 0x10, // ADC A,$10
+        0xC4, 0x10, // MOV $10,A (accumulate ticks in zero page)
+        0xC4, 0xF6, // MOV $F6,A (publish on port 2)
+        0x2F, 0xF1, // BRA loop
+    ];
+    upload(&mut spc, &[(0x0200, &prog)], 0x0200);
+    spc.cpu_write(0, 0x5A);
+    spc.run(1600);
+    assert_eq!(spc.cpu_read(1), 0x5A);
+    // 1600 cycles / (16 * 4) = 25 counter ticks, accumulated modulo reads
+    let before = spc.cpu_read(2);
+    spc.run(6400);
+    let after = spc.cpu_read(2);
+    let ticks = after.wrapping_sub(before) as u32;
+    assert!((99..=101).contains(&ticks), "ticks {ticks}");
+}
