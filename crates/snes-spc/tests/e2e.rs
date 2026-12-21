@@ -155,3 +155,27 @@ fn timers_and_ports() {
     let ticks = after.wrapping_sub(before) as u32;
     assert!((99..=101).contains(&ticks), "ticks {ticks}");
 }
+
+#[test]
+fn host_port_write_landing_mid_loop_is_not_a_new_command() {
+    // The host's port0 write may land between any two SPC instructions of the
+    // wait loop; the byte must still be taken as data.
+    for lag in 0..14 {
+        let mut spc = Spc::new();
+        spc.run(2000);
+        spc.cpu_write(2, 0x00);
+        spc.cpu_write(3, 0x05);
+        spc.cpu_write(1, 1);
+        spc.cpu_write(0, 0xCC);
+        wait_port(&mut spc, 0, 0xCC);
+        for i in 0..4u8 {
+            spc.cpu_write(1, 0x40 + i);
+            for _ in 0..lag {
+                spc.step();
+            }
+            spc.cpu_write(0, i);
+            wait_port(&mut spc, 0, i);
+        }
+        assert_eq!(&spc.ram()[0x500..0x504], &[0x40, 0x41, 0x42, 0x43], "lag {lag}");
+    }
+}
