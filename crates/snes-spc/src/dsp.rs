@@ -48,7 +48,7 @@ pub enum EnvState {
     Release,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Voice {
     pub env: i32,
     pub state: EnvState,
@@ -136,6 +136,7 @@ pub fn gauss_interp(w: &[i32; 4], i: usize) -> i32 {
     clamp16(o) & !1
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Dsp {
     pub regs: [u8; 128],
     pub voices: [Voice; 8],

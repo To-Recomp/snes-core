@@ -179,3 +179,40 @@ fn host_port_write_landing_mid_loop_is_not_a_new_command() {
         assert_eq!(&spc.ram()[0x500..0x504], &[0x40, 0x41, 0x42, 0x43], "lag {lag}");
     }
 }
+
+/// A driver that acks a command before it has read its last data port (the Tales of
+/// Phantasia sound driver does): the host's next write must not land before that read.
+#[test]
+fn deferred_write_does_not_overtake_spc_read() {
+    fn run(deferred: bool) -> u8 {
+        let mut spc = Spc::new();
+        let prog = [
+            0xE4, 0xF4, // wait: MOV A,$F4
+            0x68, 0x01, // CMP A,#1
+            0xD0, 0xFA, // BNE wait
+            0x8F, 0x80, 0xF4, // MOV $F4,#$80 (ack)
+            0x00, 0x00, // NOP NOP
+            0xE4, 0xF7, // MOV A,$F7 (last data byte, read after the ack)
+            0xC4, 0x10, // MOV $10,A
+            0x2F, 0xFE, // BRA $
+        ];
+        upload(&mut spc, &[(0x0200, &prog)], 0x0200);
+        spc.run(200);
+        spc.cpu_write(3, 0xE0);
+        spc.cpu_write(0, 1);
+        while spc.cpu_read(0) != 0x80 {
+            spc.step();
+        }
+        // The host sees the ack and writes the next command's port 3 about 10 SPC cycles
+        // later, while the machine has only run the SPC up to the ack.
+        if deferred {
+            spc.cpu_write_in(3, 0x24, 10);
+        } else {
+            spc.cpu_write(3, 0x24);
+        }
+        spc.run(100);
+        spc.ram()[0x10]
+    }
+    assert_eq!(run(true), 0xE0);
+    assert_eq!(run(false), 0x24, "control: an immediate write is visible in the SPC's past");
+}
