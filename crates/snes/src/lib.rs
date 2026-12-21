@@ -141,6 +141,25 @@ impl Snes {
         }
     }
 
+    /// Start recording which WRAM bytes the program reads (debugging aid for finding the flags a screen depends on).
+    pub fn enable_wram_read_log(&mut self) {
+        self.bus.wram_reads = Some(vec![false; 0x20000].into_boxed_slice());
+    }
+
+    /// WRAM offsets read since [`Snes::enable_wram_read_log`] (and clear the log).
+    pub fn take_wram_read_log(&mut self) -> Vec<usize> {
+        match self.bus.wram_reads.as_deref_mut() {
+            Some(l) => l.iter_mut().enumerate().filter_map(|(i, f)| std::mem::take(f).then_some(i)).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// An interpreter-only copy of the machine (no recompiled code, no verification): for what-if experiments
+    /// such as poking a flag and re-running a few frames.
+    pub fn fork(&self) -> Snes {
+        Snes { cpu: self.cpu.clone(), bus: self.bus.clone(), lift: None }
+    }
+
     pub fn cpu_state(&self) -> &Cpu {
         &self.cpu
     }

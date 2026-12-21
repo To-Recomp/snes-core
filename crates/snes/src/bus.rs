@@ -54,6 +54,8 @@ pub(crate) struct Chan {
 pub struct SnesBus {
     pub cart: Cartridge,
     pub wram: Box<[u8]>,
+    /// Debug: one flag per WRAM byte the CPU/DMA read since the log was enabled (`Snes::enable_wram_read_log`).
+    pub wram_reads: Option<Box<[bool]>>,
     pub ppu: Ppu,
     pub spc: Spc,
     pub fb: Vec<u32>,
@@ -171,6 +173,7 @@ impl SnesBus {
         let mut b = SnesBus {
             cart,
             wram: vec![0u8; 0x20000].into_boxed_slice(),
+            wram_reads: None,
             ppu: Ppu::new(),
             spc: Spc::new(),
             fb: vec![0; WIDTH * HEIGHT],
@@ -526,7 +529,13 @@ impl SnesBus {
 
     pub(crate) fn read_mem(&mut self, addr: u32) -> u8 {
         match self.cart.page(addr) {
-            Page::Wram(b) => self.wram[(b + (addr & 0x1FFF)) as usize],
+            Page::Wram(b) => {
+                let i = (b + (addr & 0x1FFF)) as usize;
+                if let Some(log) = self.wram_reads.as_deref_mut() {
+                    log[i] = true;
+                }
+                self.wram[i]
+            }
             Page::Rom(b) => self.cart.rom_byte(b, addr),
             Page::Sram(b) => self.cart.sram_byte(b, addr),
             Page::Io => self.read_io(addr as u16),
