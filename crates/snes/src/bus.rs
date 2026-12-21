@@ -404,13 +404,11 @@ impl SnesBus {
 
     // ------------------------------------------------------------------ SPC
 
-    /// Bring the SPC700 up to the master time (skipped when less than ~16 SPC cycles are due,
-    /// unless `force`).
-    pub fn sync_spc(&mut self, force: bool) {
+    /// Bring the SPC700 up to the master time. Called on every port access and at frame end, so
+    /// the SPC never lags behind a CPU access to its ports (a lag of even 16 SPC cycles derails
+    /// the IPL/driver handshakes of real games).
+    pub fn sync_spc(&mut self) {
         let d = self.total - self.spc_total;
-        if d < 336 && !force {
-            return;
-        }
         self.spc_total = self.total;
         self.spc_acc += d * SPC_HZ;
         let c = self.spc_acc / MASTER_HZ;
@@ -549,7 +547,7 @@ impl SnesBus {
                 }
             }
             0x2140..=0x217F => {
-                self.sync_spc(false);
+                self.sync_spc();
                 self.spc.cpu_read((off & 3) as u8)
             }
             0x2180 => {
@@ -627,7 +625,7 @@ impl SnesBus {
         match off {
             0x2100..=0x2133 => self.ppu.write((off - 0x2100) as u8, v),
             0x2140..=0x217F => {
-                self.sync_spc(false);
+                self.sync_spc();
                 self.spc.cpu_write((off & 3) as u8, v);
             }
             0x2180 => {

@@ -59,7 +59,7 @@ impl Snes {
                 self.bus.idle(); // a CPU that did not touch the bus must not stall time
             }
         }
-        self.bus.sync_spc(true);
+        self.bus.sync_spc();
         let mut out = std::mem::take(&mut self.bus.audio);
         self.bus.spc.take_audio(&mut out);
         self.bus.audio = out;

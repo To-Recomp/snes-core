@@ -1,0 +1,105 @@
+//! End-to-end checks of the wired machine (real CPU/PPU/SPC) on a synthetic LoROM.
+use snes::{key, Snes};
+
+/// 1 MiB LoROM, 2 KiB SRAM. Reset code: native mode, NMI + auto-joypad on, store $5A to SRAM, spin.
+/// NMI handler: count frames at $7E:0010, copy JOY1 ($4218/9) to $7E:0011/12.
+fn rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x100000];
+    let main: &[u8] = &[
+        0x78, // SEI
+        0x18, 0xFB, // CLC XCE
+        0xC2, 0x30, // REP #$30
+        0xA2, 0xFF, 0x1F, // LDX #$1FFF
+        0x9A, // TXS
+        0xE2, 0x20, // SEP #$20
+        0xA9, 0x80, 0x8D, 0x00, 0x21, // forced blank
+        0xA9, 0x5A, 0x8F, 0x00, 0x00, 0x70, // LDA #$5A ; STA $700000
+        0xA9, 0x81, 0x8D, 0x00, 0x42, // NMITIMEN = NMI + auto joypad
+        0x58, // CLI
+        0x80, 0xFE, // BRA *
+    ];
+    rom[..main.len()].copy_from_slice(main);
+    let nmi: &[u8] = &[
+        0xE6, 0x10, // INC $10
+        0xAD, 0x18, 0x42, 0x85, 0x11, // LDA $4218 ; STA $11
+        0xAD, 0x19, 0x42, 0x85, 0x12, // LDA $4219 ; STA $12
+        0x40, // RTI
+    ];
+    rom[0x100..0x100 + nmi.len()].copy_from_slice(nmi);
+    let h = 0x7FC0;
+    rom[h..h + 5].copy_from_slice(b"TESTR");
+    for b in &mut rom[h + 5..h + 21] {
+        *b = b' ';
+    }
+    rom[h + 0x15] = 0x20;
+    rom[h + 0x16] = 0x02;
+    rom[h + 0x17] = 0x0A;
+    rom[h + 0x18] = 0x01;
+    rom[h + 0x1C..h + 0x20].copy_from_slice(&[0x34, 0x12, 0xCB, 0xED]);
+    rom[h + 0x2A..h + 0x2C].copy_from_slice(&0x8100u16.to_le_bytes()); // native NMI
+    rom[h + 0x3C..h + 0x3E].copy_from_slice(&0x8000u16.to_le_bytes()); // reset
+    rom
+}
+
+#[test]
+fn nmi_each_frame_and_auto_joypad() {
+    let mut s = Snes::new(rom(), None).unwrap();
+    s.set_pad(0, key::B | key::R);
+    for _ in 0..10 {
+        s.run_frame();
+    }
+    assert_eq!(s.peek_wram(0x10), 10, "one NMI per frame");
+    assert_eq!(s.peek_wram(0x11), 0x10, "JOY1L");
+    assert_eq!(s.peek_wram(0x12), 0x80, "JOY1H");
+    s.set_pad(0, key::START | key::A);
+    for _ in 0..3 {
+        s.run_frame();
+    }
+    assert_eq!(s.peek_wram(0x11), 0x80);
+    assert_eq!(s.peek_wram(0x12), 0x10);
+    assert_eq!(s.frame_count(), 13);
+}
+
+#[test]
+fn sram_round_trip_through_cpu() {
+    let mut s = Snes::new(rom(), None).unwrap();
+    assert!(!s.sram_dirty());
+    s.run_frame();
+    assert!(s.sram_dirty());
+    assert_eq!(s.sram().len(), 2048);
+    assert_eq!(s.sram()[0], 0x5A);
+    let saved = s.sram().to_vec();
+    // a fresh machine loads the saved image before running
+    let s2 = Snes::new(rom(), Some(&saved)).unwrap();
+    assert_eq!(s2.sram()[0], 0x5A);
+}
+
+#[test]
+fn reset_keeps_wram_and_restarts_cpu() {
+    let mut s = Snes::new(rom(), None).unwrap();
+    s.run_frame();
+    s.run_frame();
+    s.poke_wram(0x1234, 0xAB);
+    s.reset();
+    assert_eq!(s.cpu_state().pc, 0x8000);
+    assert_eq!(s.peek_wram(0x1234), 0xAB);
+    assert_eq!(s.peek_wram(0x10), 2);
+}
+
+#[test]
+fn frame_rate_is_ntsc() {
+    let s = Snes::new(rom(), None).unwrap();
+    assert!((s.fps() - 60.0988).abs() < 0.001);
+}
+
+#[test]
+fn runs_are_deterministic() {
+    let run = || {
+        let mut s = Snes::new(rom(), None).unwrap();
+        for _ in 0..5 {
+            s.run_frame();
+        }
+        (s.cpu_state().clone(), s.peek_wram(0x10), s.bus.total)
+    };
+    assert_eq!(run(), run());
+}
