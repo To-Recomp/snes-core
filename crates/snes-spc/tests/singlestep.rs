@@ -45,15 +45,13 @@ fn spc700_singlestep() {
         let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         for c in cases {
             total += 1;
-            let mut cpu = Cpu {
-                a: c.initial.a,
-                x: c.initial.x,
-                y: c.initial.y,
-                sp: c.initial.sp,
-                pc: c.initial.pc,
-                psw: c.initial.psw,
-                halted: false,
-            };
+            let mut cpu = Cpu::new();
+            cpu.a = c.initial.a;
+            cpu.x = c.initial.x;
+            cpu.y = c.initial.y;
+            cpu.sp = c.initial.sp;
+            cpu.pc = c.initial.pc;
+            cpu.psw = c.initial.psw;
             let mut bus = Flat(vec![0; 65536]);
             for &(a, v) in &c.initial.ram {
                 bus.0[a as usize] = v;

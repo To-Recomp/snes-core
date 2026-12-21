@@ -4,6 +4,7 @@ pub mod cpu;
 pub mod dsp;
 pub mod gauss;
 pub mod ipl;
+pub mod timing;
 
 use cpu::{Bus, Cpu};
 use std::collections::VecDeque;
@@ -41,6 +42,8 @@ pub struct Core {
     dsp_cycles: u32,
     /// Total SPC cycles executed since power-on.
     cyc: u64,
+    /// Cycle within the current instruction of the access being performed.
+    acc_cycle: u8,
     /// Main-CPU port writes not yet visible to the SPC: (due cycle, port, value).
     pending: VecDeque<(u64, u8, u8)>,
     audio: Vec<i16>,
@@ -72,9 +75,10 @@ impl Core {
         }
     }
 
-    fn apply_due_writes(&mut self) {
+    /// Make main-CPU port writes that happened at or before SPC cycle `t` visible.
+    fn commit_writes(&mut self, t: u64) {
         while let Some(&(due, p, v)) = self.pending.front() {
-            if due > self.cyc {
+            if due > t {
                 break;
             }
             self.pending.pop_front();
@@ -88,11 +92,19 @@ impl Core {
 }
 
 impl Bus for Core {
+    fn timing(&mut self, cycle: u8) {
+        self.acc_cycle = cycle;
+    }
+
     fn read(&mut self, addr: u16) -> u8 {
         match addr {
             0xF2 => self.dsp_addr,
             0xF3 => self.dsp.read(self.dsp_addr),
-            0xF4..=0xF7 => self.ports_in[(addr - 0xF4) as usize],
+            0xF4..=0xF7 => {
+                // the read happens `acc_cycle` cycles into the instruction
+                self.commit_writes(self.cyc + self.acc_cycle as u64);
+                self.ports_in[(addr - 0xF4) as usize]
+            }
             0xFD..=0xFF => {
                 let t = &mut self.timers[(addr - 0xFD) as usize];
                 std::mem::take(&mut t.out)
@@ -108,6 +120,7 @@ impl Bus for Core {
         match addr {
             0xF0 => self.test = v,
             0xF1 => {
+                self.commit_writes(self.cyc + self.acc_cycle as u64);
                 for (i, t) in self.timers.iter_mut().enumerate() {
                     let on = v & (1 << i) != 0;
                     if on && !t.enabled {
@@ -159,6 +172,7 @@ impl Spc {
                 timers: [Timer::default(); 3],
                 dsp_cycles: 0,
                 cyc: 0,
+                acc_cycle: 0,
                 pending: VecDeque::new(),
                 audio: Vec::new(),
             },
@@ -199,26 +213,31 @@ impl Spc {
     pub fn cpu_read(&mut self, port: u8) -> u8 {
         self.core.ports_out[(port & 3) as usize]
     }
-    /// Immediate write: visible to the SPC at its current clock. Only correct when the SPC
-    /// has been run exactly up to the main CPU's time; with a lagging SPC use `cpu_write_in`.
+    /// Main-CPU port write at the main CPU's current time. The SPC is run lazily (it has
+    /// executed whole instructions up to `cyc`, `budget` more cycles are owed), so the write is
+    /// time-stamped `cyc + budget` and becomes visible to an SPC port read only if that read
+    /// happens at or after it, at the cycle within its instruction where it really occurs.
     pub fn cpu_write(&mut self, port: u8, v: u8) {
-        // an immediate write must not be overtaken by an older queued one
-        self.core.pending.retain(|&(_, p, _)| p != port & 3);
-        self.core.ports_in[(port & 3) as usize] = v;
+        self.cpu_write_in(port, v, 0);
     }
-    /// Write that becomes visible `delay` SPC cycles after the SPC's current clock. A machine
-    /// that lets the SPC lag the main CPU by `d` cycles passes `d` so the write is not applied
-    /// in the SPC's past (an early-visible write can clobber a byte the SPC was about to read:
-    /// the real driver acks before it has read all of its command ports). Writes are applied
-    /// in call order, at instruction boundaries.
+    /// As `cpu_write`, becoming visible `delay` SPC cycles later (for a machine that lets the
+    /// SPC lag by more than the instruction in flight).
     pub fn cpu_write_in(&mut self, port: u8, v: u8, delay: u64) {
-        let due = self.core.cyc + delay;
-        self.core.pending.push_back((due, port & 3, v));
+        let due = (self.core.cyc as i64 + self.budget).max(0) as u64 + delay;
+        let at = self.core.pending.iter().rposition(|p| p.0 <= due).map_or(0, |i| i + 1);
+        self.core.pending.insert(at, (due, port & 3, v));
+    }
+
+    fn next_cost(&self) -> i64 {
+        let pc = self.cpu.pc;
+        let op = if self.core.ipl_visible(pc) { ipl::IPL[(pc - 0xFFC0) as usize] } else { self.core.ram[pc as usize] };
+        cpu::base_cycles(op) as i64
     }
 
     /// Execute one instruction (timers and DSP advance by its cycle count); returns the cycles.
     pub fn step(&mut self) -> u32 {
-        self.core.apply_due_writes();
+        let t = self.core.cyc;
+        self.core.commit_writes(t);
         let c = self.cpu.step(&mut self.core);
         self.core.tick(c);
         c
@@ -227,7 +246,14 @@ impl Spc {
     /// Run the SPC700 for `cycles` of its 1.024 MHz clock (the DSP produces one stereo sample per 32 cycles).
     pub fn run(&mut self, cycles: u32) {
         self.budget += cycles as i64;
-        while self.budget > 0 {
+        // An instruction's bus accesses (port reads/acks) happen near its end, so it is
+        // executed only once its whole duration fits before the requested time: effects are
+        // then never visible to the main CPU earlier than on hardware.
+        loop {
+            let need = if self.cpu.halted { 3 } else { self.next_cost() };
+            if self.budget < need {
+                break;
+            }
             self.budget -= self.step() as i64;
         }
     }

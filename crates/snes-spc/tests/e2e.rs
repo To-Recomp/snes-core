@@ -216,3 +216,36 @@ fn deferred_write_does_not_overtake_spc_read() {
     assert_eq!(run(true), 0xE0);
     assert_eq!(run(false), 0x24, "control: an immediate write is visible in the SPC's past");
 }
+
+fn spc_with_program(code: &[u8]) -> Spc {
+    let mut ram = vec![0u8; 0x300];
+    ram[0x200..0x200 + code.len()].copy_from_slice(code);
+    let mut spc = Spc::new_with_ram(&ram);
+    spc.start_at(0x200);
+    spc
+}
+
+/// Port reads happen on their own cycle of the instruction: `MOV $10,$F7` (5 cycles) reads
+/// the port on cycle 2, so a host write at cycle 3 must not be seen but one at cycle 1 must.
+#[test]
+fn port_read_is_stamped_with_its_instruction_cycle() {
+    for (write_at, want) in [(1u32, 0x99u8), (3, 0x20)] {
+        let mut spc = spc_with_program(&[0xFA, 0xF7, 0x10, 0x2F, 0xFE]);
+        spc.cpu_write(3, 0x20);
+        spc.run(write_at);
+        spc.cpu_write(3, 0x99);
+        spc.run(20);
+        assert_eq!(spc.ram()[0x10], want, "write at cycle {write_at}");
+    }
+}
+
+/// A port write by the SPC (cycle 4 of `MOV $F4,#$80`) is not visible to the main CPU before
+/// the instruction has completed.
+#[test]
+fn port_write_not_visible_before_instruction_completes() {
+    let mut spc = spc_with_program(&[0x8F, 0x80, 0xF4, 0x2F, 0xFE]);
+    spc.run(1);
+    assert_eq!(spc.cpu_read(0), 0);
+    spc.run(10);
+    assert_eq!(spc.cpu_read(0), 0x80);
+}

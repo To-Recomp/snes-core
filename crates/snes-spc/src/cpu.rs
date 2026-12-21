@@ -16,6 +16,13 @@ pub const N: u8 = 0x80;
 pub trait Bus {
     fn read(&mut self, addr: u16) -> u8;
     fn write(&mut self, addr: u16, v: u8);
+    /// Instruction/operand fetch (not a timed data access).
+    fn fetch(&mut self, addr: u16) -> u8 {
+        self.read(addr)
+    }
+    /// Called before each data read/write of an instruction with the 0-based cycle of that
+    /// instruction on which the access happens on hardware.
+    fn timing(&mut self, _cycle: u8) {}
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,6 +35,8 @@ pub struct Cpu {
     pub psw: u8,
     /// Set by SLEEP/STOP; the core then idles (3 cycles per step) at the same PC.
     pub halted: bool,
+    op: u8,
+    acc: u8,
 }
 
 /// Base cycle counts by `[opcode & 15][opcode >> 4]`; taken branches add 2 (see `step`).
@@ -224,9 +233,27 @@ impl Cpu {
         self.pc = rd16(bus, 0xFFFE);
     }
 
+    /// Data read at the cycle (within the instruction) it occurs on hardware.
+    #[inline]
+    fn rd<Bs: Bus>(&mut self, bus: &mut Bs, a: u16) -> u8 {
+        self.stamp(bus);
+        bus.read(a)
+    }
+    #[inline]
+    fn wr<Bs: Bus>(&mut self, bus: &mut Bs, a: u16, v: u8) {
+        self.stamp(bus);
+        bus.write(a, v)
+    }
+    #[inline]
+    fn stamp<Bs: Bus>(&mut self, bus: &mut Bs) {
+        let c = crate::timing::ACCESS_CYCLE[self.op as usize][(self.acc as usize).min(crate::timing::MAX_ACCESSES - 1)];
+        self.acc += 1;
+        bus.timing(c);
+    }
+
     #[inline]
     fn fetch<Bs: Bus>(&mut self, bus: &mut Bs) -> u8 {
-        let v = bus.read(self.pc);
+        let v = bus.fetch(self.pc);
         self.pc = self.pc.wrapping_add(1);
         v
     }
@@ -239,17 +266,17 @@ impl Cpu {
     fn dp(&self, o: u8) -> u16 {
         ((self.psw & P) as u16) << 3 | o as u16
     }
-    fn dp16<Bs: Bus>(&self, bus: &mut Bs, o: u8) -> u16 {
-        let lo = bus.read(self.dp(o)) as u16;
-        lo | (bus.read(self.dp(o.wrapping_add(1))) as u16) << 8
+    fn dp16<Bs: Bus>(&mut self, bus: &mut Bs, o: u8) -> u16 {
+        let lo = self.rd(bus, self.dp(o)) as u16;
+        lo | (self.rd(bus, self.dp(o.wrapping_add(1))) as u16) << 8
     }
     fn push<Bs: Bus>(&mut self, bus: &mut Bs, v: u8) {
-        bus.write(0x100 | self.sp as u16, v);
+        self.wr(bus, 0x100 | self.sp as u16, v);
         self.sp = self.sp.wrapping_sub(1);
     }
     fn pop<Bs: Bus>(&mut self, bus: &mut Bs) -> u8 {
         self.sp = self.sp.wrapping_add(1);
-        bus.read(0x100 | self.sp as u16)
+        self.rd(bus, 0x100 | self.sp as u16)
     }
     fn push16<Bs: Bus>(&mut self, bus: &mut Bs, v: u16) {
         self.push(bus, (v >> 8) as u8);
@@ -303,6 +330,8 @@ impl Cpu {
             return 3;
         }
         let op = self.fetch(bus);
+        self.op = op;
+        self.acc = 0;
         let mut cyc = base_cycles(op);
         let lo = op & 15;
         // ALU group: OR AND EOR CMP ADC SBC with all addressing forms.
@@ -312,7 +341,7 @@ impl Cpu {
             match lo {
                 4..=7 => {
                     let ea = self.ea(bus, op);
-                    let m = bus.read(ea);
+                    let m = self.rd(bus, ea);
                     let r = alu(f, &mut self.psw, self.a, m);
                     if f != 3 {
                         self.a = r;
@@ -333,14 +362,14 @@ impl Cpu {
                     } else if !odd {
                         let s = self.fetch(bus);
                         let d = self.fetch(bus);
-                        (bus.read(self.dp(s)), self.dp(d))
+                        (self.rd(bus, self.dp(s)), self.dp(d))
                     } else {
-                        (bus.read(self.dp(self.y)), self.dp(self.x))
+                        (self.rd(bus, self.dp(self.y)), self.dp(self.x))
                     };
-                    let m = bus.read(dst);
+                    let m = self.rd(bus, dst);
                     let r = alu(f, &mut self.psw, m, src);
                     if f != 3 {
-                        bus.write(dst, r);
+                        self.wr(bus, dst, r);
                     }
                 }
             }
@@ -377,9 +406,9 @@ impl Cpu {
                 } else {
                     self.fetch16(bus)
                 };
-                let m = bus.read(ea);
+                let m = self.rd(bus, ea);
                 let r = shift(&mut self.psw, m);
-                bus.write(ea, r);
+                self.wr(bus, ea, r);
             }
             return cyc;
         }
@@ -409,14 +438,14 @@ impl Cpu {
             _ if lo == 2 => {
                 let d = self.fetch(bus);
                 let ea = self.dp(d);
-                let m = bus.read(ea);
+                let m = self.rd(bus, ea);
                 let bit = 1u8 << (op >> 5);
-                bus.write(ea, if op & 0x10 == 0 { m | bit } else { m & !bit });
+                self.wr(bus, ea, if op & 0x10 == 0 { m | bit } else { m & !bit });
             }
             // BBS/BBC
             _ if lo == 3 => {
                 let d = self.fetch(bus);
-                let m = bus.read(self.dp(d));
+                let m = self.rd(bus, self.dp(d));
                 let set = m & (1 << (op >> 5)) != 0;
                 self.rel(bus, set == (op & 0x10 == 0), &mut cyc);
             }
@@ -432,12 +461,12 @@ impl Cpu {
             // MOV A,<mem> / MOV <mem>,A
             0xE4..=0xE7 | 0xF4..=0xF7 => {
                 let ea = self.ea(bus, op);
-                self.a = bus.read(ea);
+                self.a = self.rd(bus, ea);
                 set_nz(&mut self.psw, self.a);
             }
             0xC4..=0xC7 | 0xD4..=0xD7 => {
                 let ea = self.ea(bus, op);
-                bus.write(ea, self.a);
+                self.wr(bus, ea, self.a);
             }
             0xE8 => {
                 self.a = self.fetch(bus);
@@ -453,68 +482,68 @@ impl Cpu {
             }
             0xF8 => {
                 let d = self.fetch(bus);
-                self.x = bus.read(self.dp(d));
+                self.x = self.rd(bus, self.dp(d));
                 set_nz(&mut self.psw, self.x);
             }
             0xE9 => {
                 let a = self.fetch16(bus);
-                self.x = bus.read(a);
+                self.x = self.rd(bus, a);
                 set_nz(&mut self.psw, self.x);
             }
             0xF9 => {
                 let d = self.fetch(bus).wrapping_add(self.y);
-                self.x = bus.read(self.dp(d));
+                self.x = self.rd(bus, self.dp(d));
                 set_nz(&mut self.psw, self.x);
             }
             0xEB => {
                 let d = self.fetch(bus);
-                self.y = bus.read(self.dp(d));
+                self.y = self.rd(bus, self.dp(d));
                 set_nz(&mut self.psw, self.y);
             }
             0xFB => {
                 let d = self.fetch(bus).wrapping_add(self.x);
-                self.y = bus.read(self.dp(d));
+                self.y = self.rd(bus, self.dp(d));
                 set_nz(&mut self.psw, self.y);
             }
             0xEC => {
                 let a = self.fetch16(bus);
-                self.y = bus.read(a);
+                self.y = self.rd(bus, a);
                 set_nz(&mut self.psw, self.y);
             }
             0xCB => {
                 let d = self.fetch(bus);
-                bus.write(self.dp(d), self.y);
+                self.wr(bus, self.dp(d), self.y);
             }
             0xDB => {
                 let d = self.fetch(bus).wrapping_add(self.x);
-                bus.write(self.dp(d), self.y);
+                self.wr(bus, self.dp(d), self.y);
             }
             0xCC => {
                 let a = self.fetch16(bus);
-                bus.write(a, self.y);
+                self.wr(bus, a, self.y);
             }
             0xD8 => {
                 let d = self.fetch(bus);
-                bus.write(self.dp(d), self.x);
+                self.wr(bus, self.dp(d), self.x);
             }
             0xD9 => {
                 let d = self.fetch(bus).wrapping_add(self.y);
-                bus.write(self.dp(d), self.x);
+                self.wr(bus, self.dp(d), self.x);
             }
             0xC9 => {
                 let a = self.fetch16(bus);
-                bus.write(a, self.x);
+                self.wr(bus, a, self.x);
             }
             0x8F => {
                 let imm = self.fetch(bus);
                 let d = self.fetch(bus);
-                bus.write(self.dp(d), imm);
+                self.wr(bus, self.dp(d), imm);
             }
             0xFA => {
                 let s = self.fetch(bus);
                 let d = self.fetch(bus);
-                let v = bus.read(self.dp(s));
-                bus.write(self.dp(d), v);
+                let v = self.rd(bus, self.dp(s));
+                self.wr(bus, self.dp(d), v);
             }
             0x5D => {
                 self.x = self.a;
@@ -538,11 +567,11 @@ impl Cpu {
             }
             0xBD => self.sp = self.x,
             0xAF => {
-                bus.write(self.dp(self.x), self.a);
+                self.wr(bus, self.dp(self.x), self.a);
                 self.x = self.x.wrapping_add(1);
             }
             0xBF => {
-                self.a = bus.read(self.dp(self.x));
+                self.a = self.rd(bus, self.dp(self.x));
                 self.x = self.x.wrapping_add(1);
                 set_nz(&mut self.psw, self.a);
             }
@@ -556,15 +585,15 @@ impl Cpu {
             }
             0xDA => {
                 let d = self.fetch(bus);
-                bus.write(self.dp(d), self.a);
-                bus.write(self.dp(d.wrapping_add(1)), self.y);
+                self.wr(bus, self.dp(d), self.a);
+                self.wr(bus, self.dp(d.wrapping_add(1)), self.y);
             }
             0x3A | 0x1A => {
                 let d = self.fetch(bus);
                 let w = self.dp16(bus, d);
                 let r = if op == 0x3A { w.wrapping_add(1) } else { w.wrapping_sub(1) };
-                bus.write(self.dp(d), r as u8);
-                bus.write(self.dp(d.wrapping_add(1)), (r >> 8) as u8);
+                self.wr(bus, self.dp(d), r as u8);
+                self.wr(bus, self.dp(d.wrapping_add(1)), (r >> 8) as u8);
                 set_nz16(&mut self.psw, r);
             }
             0x7A | 0x9A | 0x5A => {
@@ -627,12 +656,12 @@ impl Cpu {
             }
             0x3E => {
                 let d = self.fetch(bus);
-                let m = bus.read(self.dp(d));
+                let m = self.rd(bus, self.dp(d));
                 cmp(&mut self.psw, self.x, m);
             }
             0x1E => {
                 let a = self.fetch16(bus);
-                let m = bus.read(a);
+                let m = self.rd(bus, a);
                 cmp(&mut self.psw, self.x, m);
             }
             0xAD => {
@@ -641,12 +670,12 @@ impl Cpu {
             }
             0x7E => {
                 let d = self.fetch(bus);
-                let m = bus.read(self.dp(d));
+                let m = self.rd(bus, self.dp(d));
                 cmp(&mut self.psw, self.y, m);
             }
             0x5E => {
                 let a = self.fetch16(bus);
-                let m = bus.read(a);
+                let m = self.rd(bus, a);
                 cmp(&mut self.psw, self.y, m);
             }
             // Stack
@@ -696,19 +725,19 @@ impl Cpu {
             // Compare-and-branch, decrement-and-branch
             0x2E => {
                 let d = self.fetch(bus);
-                let m = bus.read(self.dp(d));
+                let m = self.rd(bus, self.dp(d));
                 self.rel(bus, self.a != m, &mut cyc);
             }
             0xDE => {
                 let d = self.fetch(bus).wrapping_add(self.x);
-                let m = bus.read(self.dp(d));
+                let m = self.rd(bus, self.dp(d));
                 self.rel(bus, self.a != m, &mut cyc);
             }
             0x6E => {
                 let d = self.fetch(bus);
                 let ea = self.dp(d);
-                let m = bus.read(ea).wrapping_sub(1);
-                bus.write(ea, m);
+                let m = self.rd(bus, ea).wrapping_sub(1);
+                self.wr(bus, ea, m);
                 self.rel(bus, m != 0, &mut cyc);
             }
             0xFE => {
@@ -718,14 +747,14 @@ impl Cpu {
             // TSET1 / TCLR1
             0x0E | 0x4E => {
                 let a = self.fetch16(bus);
-                let m = bus.read(a);
+                let m = self.rd(bus, a);
                 set_nz(&mut self.psw, self.a.wrapping_sub(m));
-                bus.write(a, if op == 0x0E { m | self.a } else { m & !self.a });
+                self.wr(bus, a, if op == 0x0E { m | self.a } else { m & !self.a });
             }
             // Single-bit carry operations
             0x0A | 0x2A | 0x4A | 0x6A | 0x8A | 0xAA => {
                 let (a, bit) = self.bit_operand(bus);
-                let m = (bus.read(a) >> bit) & 1;
+                let m = (self.rd(bus, a) >> bit) & 1;
                 let c = self.psw & C;
                 let r = match op {
                     0x0A => c | m,
@@ -739,14 +768,14 @@ impl Cpu {
             }
             0xCA => {
                 let (a, bit) = self.bit_operand(bus);
-                let m = bus.read(a);
+                let m = self.rd(bus, a);
                 let c = self.psw & C;
-                bus.write(a, (m & !(1 << bit)) | (c << bit));
+                self.wr(bus, a, (m & !(1 << bit)) | (c << bit));
             }
             0xEA => {
                 let (a, bit) = self.bit_operand(bus);
-                let m = bus.read(a);
-                bus.write(a, m ^ (1 << bit));
+                let m = self.rd(bus, a);
+                self.wr(bus, a, m ^ (1 << bit));
             }
             // SLEEP / STOP: halt the core (PC left after the opcode).
             0xEF | 0xFF => self.halted = true,
