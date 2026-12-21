@@ -6,6 +6,8 @@
 
 mod render;
 #[cfg(test)]
+mod render_ref;
+#[cfg(test)]
 mod tests;
 
 pub const WIDTH: usize = 256;

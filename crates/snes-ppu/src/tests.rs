@@ -901,3 +901,115 @@ fn vram_dma_read_after_dummy_read_is_not_shifted() {
         assert_eq!(p.read(0x3A, 0), 0x10 + i as u8, "high {i}");
     }
 }
+
+/// The optimized renderer must give the pixels of the straightforward per-pixel one (`render_ref`) for any register,
+/// VRAM, CGRAM and OAM contents: random scenes over every BG mode, hi-res, mosaic, windows, color math, sprites.
+#[test]
+fn optimized_renderer_matches_reference_on_random_scenes() {
+    let mut s = 0x1234_5678_9ABC_DEF1u64;
+    let mut rnd = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) as u32
+    };
+    let mut fa = vec![0u32; WIDTH * HEIGHT];
+    let mut fb = vec![0u32; WIDTH * HEIGHT];
+    let mut busy_lines = 0;
+    for scene in 0..3000 {
+        let mut p = Ppu::new();
+        let sparse = rnd() % 3;
+        for w in p.vram.iter_mut() {
+            *w = if rnd() % 3 <= sparse { 0 } else { rnd() as u16 };
+        }
+        for c in p.cgram.iter_mut() {
+            *c = (rnd() & 0x7FFF) as u16;
+        }
+        for b in p.oam.iter_mut() {
+            *b = rnd() as u8;
+        }
+        p.write(0x00, (rnd() & 0x0F) as u8);
+        p.write(0x01, rnd() as u8);
+        p.write(0x05, (rnd() & 0x7F) as u8 & if rnd() % 2 == 0 { 0x0F } else { 0xFF });
+        p.write(0x06, if rnd() % 3 == 0 { rnd() as u8 } else { 0 });
+        for r in 0x07..=0x0A {
+            p.write(r, rnd() as u8);
+        }
+        p.write(0x0B, rnd() as u8);
+        p.write(0x0C, rnd() as u8);
+        for r in 0x0D..=0x14 {
+            p.write(r, rnd() as u8);
+            p.write(r, rnd() as u8);
+        }
+        p.write(0x1A, rnd() as u8);
+        for r in 0x1B..=0x20 {
+            p.write(r, rnd() as u8);
+            p.write(r, rnd() as u8);
+        }
+        for r in 0x23..=0x25 {
+            p.write(r, if rnd() % 2 == 0 { rnd() as u8 } else { 0 });
+        }
+        for r in 0x26..=0x29 {
+            p.write(r, rnd() as u8);
+        }
+        p.write(0x2A, rnd() as u8);
+        p.write(0x2B, rnd() as u8);
+        p.write(0x2C, rnd() as u8);
+        p.write(0x2D, rnd() as u8);
+        p.write(0x2E, if rnd() % 2 == 0 { rnd() as u8 } else { 0 });
+        p.write(0x2F, if rnd() % 2 == 0 { rnd() as u8 } else { 0 });
+        p.write(0x30, rnd() as u8);
+        p.write(0x31, rnd() as u8);
+        for ch in 0..3u8 {
+            p.write(0x32, (0x20 << ch) | (rnd() & 31) as u8);
+        }
+        p.write(0x33, rnd() as u8 & 0x4D);
+        p.field = rnd() % 2 == 0;
+        for _ in 0..3 {
+            let y = 1 + (rnd() % 224) as u16;
+            let (mut pa, mut pb) = (p.clone(), p.clone());
+            fa.fill(0xAAAA_AAAA);
+            fb.fill(0xAAAA_AAAA);
+            pa.render_scanline(y, &mut fa);
+            pb.ref_render(y, &mut fb);
+            assert!(fa == fb, "scene {scene} line {y}: pixels differ at {:?}", fa.iter().zip(fb.iter()).position(|(a, b)| a != b));
+            assert_eq!((pa.range_over, pa.time_over), (pb.range_over, pb.time_over), "scene {scene} line {y}: OBJ limit flags");
+            let row = &fa[(y as usize - 1) * WIDTH..y as usize * WIDTH];
+            busy_lines += (row.iter().any(|&p| p != row[0])) as u32;
+        }
+    }
+    assert!(busy_lines > 3000, "the random scenes must draw something ({busy_lines} lines with more than one color)");
+}
+
+/// Pseudo-hires (SETINI bit 3) in a normal BG mode: the 512 output columns alternate subscreen (left) and main screen
+/// (right) and the display shows their average.
+#[test]
+fn pseudo_hires_averages_subscreen_and_main_columns() {
+    let mut p = new();
+    mode1_bg1(&mut p);
+    p.write(0x33, 0x08);
+    set_cg(&mut p, 1, c15(31, 0, 0));
+    put_tile4(&mut p, 0x1000, 0, solid(1));
+    set_vram(&mut p, 0x400, 0);
+    // BG2 on the subscreen: palette 1 color 1 = green 31
+    p.write(0x2D, 0x02);
+    set_cg(&mut p, 17, c15(0, 31, 0));
+    put_tile4(&mut p, 0x2000, 0, solid(1));
+    p.write(0x08, 0x08); // BG2 map at 0x800
+    p.write(0x0B, 0x21); // BG1 chars 0x1000, BG2 chars 0x2000
+    set_vram(&mut p, 0x800, 0x0400); // tile 0, palette 1
+    let l = render_line(&mut p, 1);
+    assert_eq!(l[5], (x8(31) / 2) << 16 | (x8(31) / 2) << 8, "main red averaged with sub green");
+}
+
+/// Layers whose whole line is transparent must not change the output (the renderer skips them).
+#[test]
+fn empty_layers_and_empty_tiles_are_transparent() {
+    let mut p = new();
+    mode1_bg1(&mut p);
+    p.write(0x2C, 0x1F);
+    set_cg(&mut p, 0, c15(1, 2, 3));
+    hide_sprites(&mut p);
+    let l = render_line(&mut p, 1);
+    assert!(l.iter().all(|&c| c == rgb(1, 2, 3)), "backdrop only");
+}

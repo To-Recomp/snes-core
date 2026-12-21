@@ -49,18 +49,63 @@ const OBJ_SIZES: [(u8, u8, u8, u8); 8] = [
     (16, 32, 32, 32),
 ];
 
+fn unpack_pick(v: u32) -> Pick {
+    Pick { layer: (v >> 16 & 7) as u8, color: v as u16, math: v >> 20 & 1 != 0 }
+}
+
+/// `SPREAD[b]`: bit `j` of `b` moved to bit 0 of byte lane `j` (bitplane byte to eight pixel lanes).
+const SPREAD: [u64; 256] = {
+    let mut t = [0u64; 256];
+    let mut b = 0;
+    while b < 256 {
+        let mut j = 0;
+        while j < 8 {
+            t[b] |= (((b >> j) & 1) as u64) << (8 * j);
+            j += 1;
+        }
+        b += 1;
+    }
+    t
+};
+
+/// Per-line constants of one BG for [`Ppu::render_bg_rows`].
+struct BgGeom {
+    mode: usize,
+    bg: usize,
+    bpp: usize,
+    cols: usize,
+    chr: usize,
+    base: usize,
+    size: u8,
+    tw: usize,
+    th: usize,
+    /// Horizontal scroll in output columns.
+    hs: usize,
+    /// Tile row and pixel row inside the tile of the line.
+    ty: usize,
+    iy0: usize,
+    direct: bool,
+}
+
 fn sign13(v: u16) -> i32 {
     (((v << 3) as i16) >> 3) as i32
 }
 
-/// BGR555 to 8-bit channels after master brightness (0..=15).
-fn expand(c: u16, bright: u32) -> [u32; 3] {
-    let ch = |v: u32| {
-        let v = v * bright / 15;
-        (v << 3) | (v >> 2)
-    };
-    [ch((c & 31) as u32), ch(((c >> 5) & 31) as u32), ch(((c >> 10) & 31) as u32)]
-}
+/// 5-bit channel to 8 bits after master brightness (0..=15): `CH_LUT[brightness][value]`.
+const CH_LUT: [[u8; 32]; 16] = {
+    let mut t = [[0u8; 32]; 16];
+    let mut b = 0;
+    while b < 16 {
+        let mut v = 0;
+        while v < 32 {
+            let s = v * b / 15;
+            t[b][v] = ((s << 3) | (s >> 2)) as u8;
+            v += 1;
+        }
+        b += 1;
+    }
+    t
+};
 
 impl Ppu {
     pub(crate) fn render(&mut self, y: u16, fb: &mut [u32]) {
@@ -76,7 +121,6 @@ impl Ppu {
         let mode = self.bgmode & 7;
         let hires_bg = mode == 5 || mode == 6;
         let wide = hires_bg || self.setini & 8 != 0;
-        let ncols = if wide { 512 } else { 256 };
         let need = self.tm | self.ts;
 
         let mut lines = [Line::new(), Line::new(), Line::new(), Line::new(), Line::new()];
@@ -95,28 +139,44 @@ impl Ppu {
             self.range_over |= rng;
             self.time_over |= time;
         }
-
-        // Window masks (true = masked out / inside the combined window) for BG1-4, OBJ, color.
-        let mut win = [[false; 256]; 6];
-        for (l, w) in win.iter_mut().enumerate() {
-            self.window_line(l, w);
-        }
-        let mut main_en = [0u8; 256];
-        let mut sub_en = [0u8; 256];
-        for x in 0..256 {
-            let mut m = 0u8;
-            let mut s = 0u8;
-            for l in 0..5 {
-                let b = 1u8 << l;
-                if self.tm & b != 0 && !(self.tmw & b != 0 && win[l][x]) {
-                    m |= b;
-                }
-                if self.ts & b != 0 && !(self.tsw & b != 0 && win[l][x]) {
-                    s |= b;
-                }
+        // Layers with at least one opaque pixel on this line; the others can never win a pick.
+        let mut live = 0u8;
+        for (l, line) in lines.iter().enumerate() {
+            let n = if line.hi { 512 } else { 256 };
+            if line.pri[..n].iter().any(|&p| p != 0) {
+                live |= 1 << l;
             }
-            main_en[x] = m;
-            sub_en[x] = s;
+        }
+
+        // Window masks (true = masked out / inside the combined window) for BG1-4, OBJ, color. Only layers whose
+        // window is enabled can be non-false.
+        let mut win = [[false; 256]; 6];
+        let mut win_on = 0u8;
+        for (l, w) in win.iter_mut().enumerate() {
+            if self.window_enabled(l) {
+                win_on |= 1 << l;
+                self.window_line(l, w);
+            }
+        }
+        let per_pixel_en = win_on & 0x1F & (self.tmw | self.tsw) & live != 0;
+        let mut main_en = [self.tm & live & 0x1F; 256];
+        let mut sub_en = [self.ts & live & 0x1F; 256];
+        if per_pixel_en {
+            for x in 0..256 {
+                let mut m = 0u8;
+                let mut s = 0u8;
+                for l in 0..5 {
+                    let b = 1u8 << l;
+                    if self.tm & b != 0 && !(self.tmw & b != 0 && win[l][x]) {
+                        m |= b;
+                    }
+                    if self.ts & b != 0 && !(self.tsw & b != 0 && win[l][x]) {
+                        s |= b;
+                    }
+                }
+                main_en[x] = m & live;
+                sub_en[x] = s & live;
+            }
         }
 
         let order: &[(u8, u8)] = match mode {
@@ -138,31 +198,78 @@ impl Ppu {
                 }
             }
         };
+        let mut ord = [(0u8, 0u8); 12];
+        let mut nord = 0;
+        for &(l, p) in order {
+            if live & (1 << l) != 0 {
+                ord[nord] = (l, p);
+                nord += 1;
+            }
+        }
+        let ord = &ord[..nord];
 
-        let bright = (self.inidisp & 15) as u32;
+        let bright = (self.inidisp & 15) as usize;
+        let lut = &CH_LUT[bright];
         let fixed = (self.fixed[0] as u16) | (self.fixed[1] as u16) << 5 | (self.fixed[2] as u16) << 10;
-        let mut cols = [[0u32; 3]; 512];
-        for c in 0..ncols {
+        let math = self.cgadsub & 0x3F != 0;
+        let math_layers = self.cgadsub & 0x3F;
+        let use_sub = self.cgwsel & 2 != 0;
+        let color_at = |c: usize| -> u16 {
             let x = if wide { c >> 1 } else { c };
             // In hi-res output the odd (right) column is the main screen, the even (left) column the subscreen.
             let (m_en, s_en) = if wide && c & 1 == 0 { (sub_en[x], main_en[x]) } else { (main_en[x], sub_en[x]) };
-            let main = self.pick(order, &lines, c, x, m_en, fixed, false);
-            let col = if self.cgadsub & 0x3F == 0 {
-                self.blend_none(main, win[5][x])
-            } else {
-                let sub = self.pick(order, &lines, c, x, s_en, fixed, true);
-                self.blend(main, sub, win[5][x], fixed)
-            };
-            cols[c] = expand(col, bright);
+            let main = self.pick(ord, &lines, c, x, m_en, fixed, false);
+            if !math || self.math_prevented(win[5][x]) || !main.math || math_layers & (1 << main.layer) == 0 {
+                return self.blend_none(main, win[5][x]);
+            }
+            // Color math applies to this pixel: only now is the subscreen needed.
+            let sub = if use_sub { self.pick(ord, &lines, c, x, s_en, fixed, true) } else { Pick { layer: 5, color: fixed, math: true } };
+            self.blend(main, sub, win[5][x], fixed)
+        };
+        let chan = |col: u16| -> [u32; 3] {
+            [lut[(col & 31) as usize] as u32, lut[((col >> 5) & 31) as usize] as u32, lut[((col >> 10) & 31) as usize] as u32]
+        };
+        if wide {
+            for x in 0..256 {
+                let (a, b) = (chan(color_at(2 * x)), chan(color_at(2 * x + 1)));
+                out[x] = (((a[0] + b[0]) / 2) << 16) | (((a[1] + b[1]) / 2) << 8) | ((a[2] + b[2]) / 2);
+            }
+        } else {
+            // Normal width: composite whole layers over the line (vectorizable), then color math per pixel.
+            let mut pm = [0u32; 256];
+            self.composite(ord, &lines, &main_en, self.cgram[0], &mut pm);
+            let mut ps = [0u32; 256];
+            if math && use_sub {
+                self.composite(ord, &lines, &sub_en, fixed, &mut ps);
+            }
+            for x in 0..256 {
+                let main = unpack_pick(pm[x]);
+                let in_cwin = win[5][x];
+                let col = if !math || self.math_prevented(in_cwin) || !main.math || math_layers & (1 << main.layer) == 0 {
+                    self.blend_none(main, in_cwin)
+                } else {
+                    let sub = if use_sub { unpack_pick(ps[x]) } else { Pick { layer: 5, color: fixed, math: true } };
+                    self.blend(main, sub, in_cwin, fixed)
+                };
+                let p = chan(col);
+                out[x] = (p[0] << 16) | (p[1] << 8) | p[2];
+            }
         }
-        for x in 0..256 {
-            let p = if wide {
-                let (a, b) = (cols[2 * x], cols[2 * x + 1]);
-                [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
-            } else {
-                cols[x]
-            };
-            out[x] = (p[0] << 16) | (p[1] << 8) | p[2];
+    }
+
+    /// Topmost enabled opaque pixel of every column (normal-width lines), packed as `color | layer << 16 | math << 20`;
+    /// `backdrop` where nothing is drawn. Back to front, so the same winner as [`Ppu::pick`] walking front to back.
+    fn composite(&self, ord: &[(u8, u8)], lines: &[Line; 5], en: &[u8; 256], backdrop: u16, out: &mut [u32; 256]) {
+        out.fill(backdrop as u32 | 5 << 16 | 1 << 20);
+        for &(l, p) in ord.iter().rev() {
+            let line = &lines[l as usize];
+            let (pri, color) = (&line.pri[..256], &line.color[..256]);
+            for x in 0..256 {
+                let hit = (en[x] >> l) & 1 != 0 && pri[x] & 0x7F == p + 1;
+                let math = (l != 4 || pri[x] & 0x80 != 0) as u32;
+                let v = color[x] as u32 | (l as u32) << 16 | math << 20;
+                out[x] = if hit { v } else { out[x] };
+            }
         }
     }
 
@@ -197,14 +304,19 @@ impl Ppu {
         }
     }
 
-    fn blend(&self, main: Pick, sub: Pick, in_cwin: bool, fixed: u16) -> u16 {
-        let m = if self.clip_black(in_cwin) { 0 } else { main.color };
-        let prevent = match (self.cgwsel >> 4) & 3 {
+    /// "Prevent color math" region test of CGWSEL bits 4-5.
+    fn math_prevented(&self, in_cwin: bool) -> bool {
+        match (self.cgwsel >> 4) & 3 {
             0 => false,
             1 => !in_cwin,
             2 => in_cwin,
             _ => true,
-        };
+        }
+    }
+
+    fn blend(&self, main: Pick, sub: Pick, in_cwin: bool, fixed: u16) -> u16 {
+        let m = if self.clip_black(in_cwin) { 0 } else { main.color };
+        let prevent = self.math_prevented(in_cwin);
         if prevent || !main.math || self.cgadsub & (1 << main.layer) == 0 {
             return m;
         }
@@ -229,6 +341,18 @@ impl Ppu {
             r |= (v as u16) << (5 * ch);
         }
         r
+    }
+
+    fn window_enabled(&self, l: usize) -> bool {
+        let sel = match l {
+            0 => self.w12sel & 15,
+            1 => self.w12sel >> 4,
+            2 => self.w34sel & 15,
+            3 => self.w34sel >> 4,
+            4 => self.wobjsel & 15,
+            _ => self.wobjsel >> 4,
+        };
+        sel & 0xA != 0
     }
 
     /// Combined window state for layer `l` (0-3 BG, 4 OBJ, 5 color) across screen x.
@@ -304,6 +428,19 @@ impl Ppu {
         let direct = self.cgwsel & 1 != 0 && bpp == 8;
         let (osc, obase) = (self.bgsc[2] & 3, ((self.bgsc[2] & 0xFC) as usize) << 8);
 
+        if !opt && mos == 1 {
+            // No offset-per-tile, no mosaic: whole 8-pixel tile rows at a time.
+            let hs = if hires { hof * 2 } else { hof };
+            let py = yv + vof;
+            let g = BgGeom { mode, bg, bpp, cols, chr, base, size, tw, th, hs, ty: py / th, iy0: py % th, direct };
+            match bpp {
+                2 => self.render_bg_rows::<1>(&g, line),
+                4 => self.render_bg_rows::<2>(&g, line),
+                _ => self.render_bg_rows::<4>(&g, line),
+            }
+            return;
+        }
+
         for c in 0..cols {
             let (xs, sub) = if hires { (c >> 1, c & 1) } else { (c, 0) };
             let xm = xs - xs % mos;
@@ -367,6 +504,53 @@ impl Ppu {
             };
             line.color[c] = color;
             line.pri[c] = 1 + ((e >> 13) & 1) as u8;
+        }
+    }
+
+    /// Fast path of [`Ppu::render_bg`] (no offset-per-tile, no mosaic): one map entry and one row of bitplane words per
+    /// 8-pixel run instead of per pixel. `NP` = bitplane pairs (bpp / 2).
+    fn render_bg_rows<const NP: usize>(&self, g: &BgGeom, line: &mut Line) {
+        let mut c = 0;
+        while c < g.cols {
+            let px = c + g.hs;
+            let ix = px & (g.tw - 1);
+            let e = self.map_entry(g.base, g.size, px / g.tw, g.ty) as usize;
+            let hflip = e & 0x4000 != 0;
+            let iy = if e & 0x8000 != 0 { g.th - 1 - g.iy0 } else { g.iy0 };
+            let ixf = if hflip { g.tw - 1 - ix } else { ix };
+            let chr_n = ((e & 0x3FF) + (ixf >> 3) + ((iy >> 3) << 4)) & 0x3FF;
+            let a = g.chr + chr_n * NP * 8 + (iy & 7);
+            let n = (8 - (ix & 7)).min(g.cols - c);
+            // Eight pixels at once: byte lane `bit` of `row` holds the pixel whose bit position in the plane words is `bit`.
+            let mut row = 0u64;
+            for k in 0..NP {
+                let w = self.vram[(a + k * 8) & 0x7FFF] as usize;
+                row |= (SPREAD[w & 0xFF] | SPREAD[w >> 8] << 1) << (2 * k);
+            }
+            if row == 0 {
+                line.pri[c..c + n].fill(0);
+                c += n;
+                continue;
+            }
+            let pal = (e >> 10) & 7;
+            let pri = 1 + ((e >> 13) & 1) as u8;
+            let pbase = match NP {
+                1 => (if g.mode == 0 { g.bg * 32 } else { 0 }) + pal * 4,
+                2 => pal * 16,
+                _ => 0,
+            };
+            for j in 0..n {
+                let ixj = ix + j;
+                let ixf = if hflip { g.tw - 1 - ixj } else { ixj };
+                let p = ((row >> (8 * (7 - (ixf & 7)))) & 0xFF) as usize;
+                if p == 0 {
+                    line.pri[c + j] = 0;
+                } else {
+                    line.color[c + j] = if g.direct { direct_color(p as u8, pal as u8) } else { self.cgram[(pbase + p) & 255] };
+                    line.pri[c + j] = pri;
+                }
+            }
+            c += n;
         }
     }
 
@@ -502,6 +686,9 @@ impl Ppu {
                 let a = table + chr * 16 + (row & 7);
                 let w0 = self.vram[a & 0x7FFF] as usize;
                 let w1 = self.vram[(a + 8) & 0x7FFF] as usize;
+                if w0 | w1 == 0 {
+                    continue;
+                }
                 for px in 0..8usize {
                     let sxp = sx + px as i32;
                     if !(0..256).contains(&sxp) {
