@@ -16,6 +16,8 @@ pub struct HeadlessOpts {
     pub wav: Option<PathBuf>,
     pub stats: bool,
     pub save_path: Option<PathBuf>,
+    /// `--coverage`: write the executed instruction starts here (interpreter only).
+    pub coverage: Option<PathBuf>,
 }
 
 /// Write the first `rows` rows of `fb` as an RGB PNG.
@@ -79,6 +81,11 @@ pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u
             snes.set_pad(0, s.keys_at(f));
         }
         snes.run_frame();
+        if let Some(v) = snes.verify_report() {
+            if !v.ok() {
+                return Err(format!("verify FAILED at frame {f} after {} blocks:\n{}", v.blocks, v.failures.join("\n")));
+            }
+        }
         let rows = snes.visible_lines();
         for p in &snes.fb()[..FB_W * rows] {
             fh = fnv1a(fh, &p.to_le_bytes());
@@ -110,7 +117,21 @@ pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u
         }
         snes.clear_sram_dirty();
     }
+    if let Some(p) = &o.coverage {
+        if let Some(c) = snes.coverage() {
+            std::fs::write(p, c.to_text()).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+    }
+    if let Some(v) = snes.verify_report() {
+        eprintln!("verify: ok, {} blocks run on the shadow interpreter, {} fully compared (every {})", v.blocks, v.checked, v.every);
+    }
     if o.stats {
+        if let Some(l) = snes.lift_stats() {
+            eprintln!(
+                "lift: blocks {}/{} usable, {} block runs ({} cut by interrupts), instructions lifted {} interpreted {} ({:.2}% lifted), {} lookup misses",
+                l.blocks_usable, l.blocks_offered, l.blocks_run, l.aborted, l.insns_lifted, l.insns_interp, 100.0 * l.lifted_ratio(), l.misses
+            );
+        }
         let dt = t0.elapsed().as_secs_f64();
         let c = snes.cpu_state();
         eprintln!("{} frames in {dt:.2}s ({:.1} fps), pc={:02x}:{:04x} p={:02x} a={:04x}", o.frames, o.frames as f64 / dt, c.pbr, c.pc, c.p, c.a);

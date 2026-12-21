@@ -1,5 +1,6 @@
 //! Window, audio and headless runner for `snes::Snes` (see docs/DESIGN.md).
 pub mod audio;
+pub mod cli;
 pub mod headless;
 pub mod input;
 pub mod resample;

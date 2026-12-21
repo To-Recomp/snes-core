@@ -37,7 +37,7 @@ enum Ev {
 }
 
 /// DMA/HDMA channel registers $43x0-$43xA.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Chan {
     pub dmap: u8,
     pub bbad: u8,
@@ -50,6 +50,7 @@ pub(crate) struct Chan {
     pub unused: u8,
 }
 
+#[derive(Clone)]
 pub struct SnesBus {
     pub cart: Cartridge,
     pub wram: Box<[u8]>,
@@ -418,6 +419,58 @@ impl SnesBus {
         }
     }
 
+    // ------------------------------------------------------------------ differential checking
+
+    /// Names of the state groups that differ between two machines of the same cartridge (empty = identical).
+    /// Compares every register and memory the program can observe or that feeds later timing; not the frame
+    /// buffer and not the pending audio (see [`SnesBus::output_diff`]).
+    pub fn diff(&self, o: &SnesBus) -> Vec<String> {
+        let mut out = Vec::new();
+        macro_rules! cmp {
+            ($($f:ident),* $(,)?) => {$(
+                if self.$f != o.$f { out.push(format!("{}: {:?} vs {:?}", stringify!($f), self.$f, o.$f)); }
+            )*};
+        }
+        cmp!(
+            total, clk, v, line_len, lines, vstart, odd_frame, frame_done, frames, ev_idx, next_event, irq_clk,
+            irq_done, mdr, ppu_open, nmitimen, wrio, htime, vtime, fast_rom, rdnmi, nmi_pending, timeup, vblank,
+            sram_dirty, wmadd, pads, strobe, shift, joy_auto, joy_latched, joy_busy, joy_end, wrmpya, wrdiv, mul,
+            div, rdmpy_from_div, hdma_en, hdma_active, hdma_do, spc_total, spc_acc
+        );
+        if self.dma != o.dma {
+            out.push("dma channel registers".into());
+        }
+        if self.wram != o.wram {
+            let i = self.wram.iter().zip(o.wram.iter()).position(|(a, b)| a != b).unwrap();
+            out.push(format!("wram[{i:#x}]: {:#04x} vs {:#04x}", self.wram[i], o.wram[i]));
+        }
+        if self.cart.sram() != o.cart.sram() {
+            out.push("sram".into());
+        }
+        if self.ppu != o.ppu {
+            out.push("ppu state (registers/VRAM/CGRAM/OAM)".into());
+        }
+        if self.spc.cpu != o.spc.cpu {
+            out.push(format!("spc cpu: {:?} vs {:?}", self.spc.cpu, o.spc.cpu));
+        }
+        if self.spc.core != o.spc.core {
+            out.push("spc core (ram/dsp/timers/ports)".into());
+        }
+        out
+    }
+
+    /// Frame-buffer and audio differences (compared once per frame).
+    pub fn output_diff(&self, o: &SnesBus) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.fb != o.fb {
+            out.push("frame buffer".into());
+        }
+        if self.audio != o.audio {
+            out.push(format!("audio ({} vs {} samples)", self.audio.len(), o.audio.len()));
+        }
+        out
+    }
+
     // ------------------------------------------------------------------ access cost
 
     #[inline]
@@ -459,6 +512,15 @@ impl SnesBus {
             Page::Rom(b) => self.cart.rom_byte(b, addr),
             Page::Sram(b) => self.cart.sram_byte(b, addr),
             _ => 0,
+        }
+    }
+
+    /// `read_mem` without I/O side effects (I/O reads as the open bus value).
+    #[inline]
+    fn read_mem_quiet(&self, addr: u32) -> u8 {
+        match self.cart.page(addr) {
+            Page::Io | Page::Open => self.mdr,
+            _ => self.peek(addr),
         }
     }
 
@@ -899,6 +961,17 @@ impl Bus for SnesBus {
         self.advance(c);
         self.mdr = v;
         self.write_mem(addr & 0xFF_FFFF, v);
+    }
+
+    /// Program byte fetch of lifted code: charged exactly like `read`, but the bytes are known statically, so the
+    /// access has no effect beyond time (instruction fetches come from ROM or RAM, never from side-effecting I/O).
+    #[inline]
+    fn fetch(&mut self, addr: u32) -> u8 {
+        let c = self.cost(addr);
+        self.advance(c);
+        let v = self.read_mem_quiet(addr & 0xFF_FFFF);
+        self.mdr = v;
+        v
     }
 
     #[inline]

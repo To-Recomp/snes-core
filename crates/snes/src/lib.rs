@@ -3,8 +3,10 @@
 
 pub mod bus;
 pub mod cart;
+pub mod lift;
 
 pub use bus::SnesBus;
+pub use lift::{ctx_of, BlockEntry, BlockFn, CodeProvider, Coverage, LiftStats, Verify, CTX_E, CTX_M, CTX_X, INT};
 pub use cart::{CartInfo, Cartridge, MapMode, Region};
 pub use snes_cpu::Cpu;
 pub use snes_ppu::{HEIGHT, WIDTH};
@@ -31,6 +33,7 @@ pub mod key {
 pub struct Snes {
     pub cpu: Cpu,
     pub bus: SnesBus,
+    lift: Option<lift::Dispatch>,
 }
 
 impl Snes {
@@ -38,7 +41,7 @@ impl Snes {
     /// battery RAM contents, and reset it.
     pub fn new(rom: Vec<u8>, sram: Option<&[u8]>) -> Result<Snes, String> {
         let cart = Cartridge::new(rom, sram)?;
-        let mut s = Snes { cpu: Cpu::new(), bus: SnesBus::new(cart) };
+        let mut s = Snes { cpu: Cpu::new(), bus: SnesBus::new(cart), lift: None };
         s.reset();
         Ok(s)
     }
@@ -47,22 +50,36 @@ impl Snes {
     pub fn reset(&mut self) {
         self.bus.reset_io();
         self.cpu.reset(&mut self.bus);
+        if let Some(d) = self.lift.as_mut() {
+            if let Some(v) = d.verify.as_deref_mut() {
+                // Restart the shadow machine from the reset state.
+                v.shadow_cpu = self.cpu.clone();
+                v.shadow_bus = self.bus.clone();
+            }
+        }
     }
 
     /// Run until the beginning of the next frame (line 0).
     pub fn run_frame(&mut self) {
         self.bus.frame_done = false;
-        while !self.bus.frame_done {
-            let t = self.bus.total;
-            self.cpu.step(&mut self.bus);
-            if self.bus.total == t {
-                self.bus.idle(); // a CPU that did not touch the bus must not stall time
+        if self.lift.is_some() {
+            self.run_frame_lifted();
+        } else {
+            while !self.bus.frame_done {
+                let t = self.bus.total;
+                self.cpu.step(&mut self.bus);
+                if self.bus.total == t {
+                    self.bus.idle(); // a CPU that did not touch the bus must not stall time
+                }
             }
         }
         self.bus.sync_spc();
         let mut out = std::mem::take(&mut self.bus.audio);
         self.bus.spc.take_audio(&mut out);
         self.bus.audio = out;
+        if self.lift.is_some() {
+            self.finish_frame_lifted();
+        }
     }
 
     /// `WIDTH` x `HEIGHT` XRGB8888, row 0 = scanline 1.
@@ -78,6 +95,9 @@ impl Snes {
     /// Set the held buttons of controller `port` (0 or 1), auto-read word layout (see [`key`]).
     pub fn set_pad(&mut self, port: usize, keys: u16) {
         self.bus.pads[port & 1] = keys;
+        if let Some(v) = self.lift.as_mut().and_then(|d| d.verify.as_deref_mut()) {
+            v.shadow_bus.pads[port & 1] = keys;
+        }
     }
 
     /// Move the stereo 32 kHz samples produced since the last call into `out`.
@@ -92,6 +112,9 @@ impl Snes {
 
     pub fn load_sram(&mut self, data: &[u8]) {
         self.bus.cart.load_sram(data);
+        if let Some(v) = self.lift.as_mut().and_then(|d| d.verify.as_deref_mut()) {
+            v.shadow_bus.cart.load_sram(data);
+        }
     }
 
     /// Battery RAM changed since the last [`Snes::clear_sram_dirty`].
@@ -101,6 +124,9 @@ impl Snes {
 
     pub fn clear_sram_dirty(&mut self) {
         self.bus.sram_dirty = false;
+        if let Some(v) = self.lift.as_mut().and_then(|d| d.verify.as_deref_mut()) {
+            v.shadow_bus.sram_dirty = false;
+        }
     }
 
     /// Cheat access to work RAM (`offset` is the 17-bit offset, $7E:0000 = 0).
@@ -110,6 +136,9 @@ impl Snes {
 
     pub fn poke_wram(&mut self, offset: usize, v: u8) {
         self.bus.wram[offset & 0x1FFFF] = v;
+        if let Some(sh) = self.lift.as_mut().and_then(|d| d.verify.as_deref_mut()) {
+            sh.shadow_bus.wram[offset & 0x1FFFF] = v;
+        }
     }
 
     pub fn cpu_state(&self) -> &Cpu {

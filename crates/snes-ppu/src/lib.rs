@@ -13,6 +13,7 @@ pub const HEIGHT: usize = 239;
 
 const VRAM_WORDS: usize = 0x8000;
 
+#[derive(Clone, PartialEq)]
 pub struct Ppu {
     vram: Vec<u16>,
     cgram: [u16; 256],

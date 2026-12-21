@@ -1688,6 +1688,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "snes-lift"
+version = "0.1.0"
+dependencies = [
+ "snes",
+]
+
+[[package]]
 name = "snes-ppu"
 version = "0.1.0"
 

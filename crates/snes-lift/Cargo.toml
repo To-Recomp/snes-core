@@ -1,0 +1,19 @@
+[package]
+name = "snes-lift"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "snes_lift"
+path = "src/lib.rs"
+
+[[bin]]
+name = "snes-lift"
+path = "src/main.rs"
+
+[dependencies]
+snes = { path = "../snes" }
+
+[build-dependencies]
+snes = { path = "../snes" }

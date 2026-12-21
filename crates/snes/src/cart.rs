@@ -56,9 +56,10 @@ pub enum Page {
     Sram(u32),
 }
 
+#[derive(Clone)]
 pub struct Cartridge {
     pub info: CartInfo,
-    rom: Vec<u8>,
+    rom: std::sync::Arc<[u8]>,
     sram: Vec<u8>,
     sram_mask: usize,
     pages: Vec<Page>,
@@ -185,7 +186,7 @@ impl Cartridge {
             reset_vector: h[0x3C] as u16 | (h[0x3D] as u16) << 8,
             had_copier_header,
         };
-        let mut c = Cartridge { info, rom: data, sram: vec![0; sram_size], sram_mask: sram_size.wrapping_sub(1), pages: Vec::new() };
+        let mut c = Cartridge { info, rom: data.into(), sram: vec![0; sram_size], sram_mask: sram_size.wrapping_sub(1), pages: Vec::new() };
         if let Some(s) = sram {
             c.load_sram(s);
         }
@@ -299,6 +300,14 @@ impl Cartridge {
 
     pub fn rom(&self) -> &[u8] {
         &self.rom
+    }
+
+    /// ROM image offset of the byte a CPU access to `addr` (24-bit) reads, or None when `addr` is not ROM.
+    pub fn rom_offset(&self, addr: u32) -> Option<u32> {
+        match self.page(addr) {
+            Page::Rom(b) => Some(b + (addr & 0x1FFF)),
+            _ => None,
+        }
     }
 }
 
