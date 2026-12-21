@@ -1,0 +1,10 @@
+[package]
+name = "snes"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snes-cpu = { path = "../snes-cpu" }
+snes-spc = { path = "../snes-spc" }
+snes-ppu = { path = "../snes-ppu" }
