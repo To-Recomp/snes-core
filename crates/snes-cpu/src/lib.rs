@@ -29,6 +29,51 @@ pub trait Bus {
     fn poll_nmi(&mut self) -> bool;
     /// IRQ line level (active = true).
     fn irq_line(&mut self) -> bool;
+    /// Program-bus fetch cycle issued by lifted code: same cost as a `read` of `addr`, but the byte is supplied by
+    /// the caller. The default simply reads.
+    fn fetch(&mut self, addr: u32) -> u8 {
+        self.read(addr)
+    }
+}
+
+/// Compile-time context of an instruction body: how the M/X widths are obtained and whether operand bytes
+/// come from the generated code (lifted) or from the bus (interpreter).
+pub trait Ctx {
+    const LIFTED: bool;
+    /// 16-bit accumulator/memory width.
+    fn m(c: &Cpu) -> bool;
+    /// 16-bit index width.
+    fn x(c: &Cpu) -> bool;
+}
+
+/// Interpreter context: widths come from `p`/`e` at run time, operand bytes are fetched through the bus.
+pub struct Interp;
+
+impl Ctx for Interp {
+    const LIFTED: bool = false;
+    #[inline(always)]
+    fn m(c: &Cpu) -> bool {
+        c.m_wide()
+    }
+    #[inline(always)]
+    fn x(c: &Cpu) -> bool {
+        c.x_wide()
+    }
+}
+
+/// Lifted context: `M`/`X` (true = 16-bit) are constants and operand bytes are supplied by the caller.
+pub struct Fixed<const M: bool, const X: bool>;
+
+impl<const M: bool, const X: bool> Ctx for Fixed<M, X> {
+    const LIFTED: bool = true;
+    #[inline(always)]
+    fn m(_: &Cpu) -> bool {
+        M
+    }
+    #[inline(always)]
+    fn x(_: &Cpu) -> bool {
+        X
+    }
 }
 
 /// Architectural state, field names match the SingleStepTests/65816 JSON state.
@@ -48,6 +93,9 @@ pub struct Cpu {
     pub waiting: bool,
     /// I flag as sampled by the interrupt poll at the end of the previous instruction (see module docs).
     pub irq_inhibit: bool,
+    /// Operand cursor for lifted execution (opcode + up to 3 operand bytes).
+    ops: [u8; 4],
+    opi: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,42 +200,85 @@ impl Cpu {
 
     /// Execute one instruction, or service a pending interrupt, or burn one idle cycle while WAI/STP.
     pub fn step<B: Bus>(&mut self, bus: &mut B) {
+        if self.poll(bus) {
+            return;
+        }
+        if self.e {
+            self.s = 0x100 | (self.s & 0xff);
+        }
+        let op = self.fetch8::<Interp, B>(bus);
+        self.run::<Interp, B>(bus, op);
+    }
+
+    /// Interrupt poll at an instruction boundary (the first half of [`Cpu::step`]): NMI, IRQ, WAI/STP handling.
+    /// Returns true if it consumed the boundary (an interrupt was entered, or one idle cycle was burnt while
+    /// WAI/STP): the caller must then stop its block and re-dispatch from `pc`/`pbr`.
+    pub fn poll<B: Bus>(&mut self, bus: &mut B) -> bool {
         if self.stopped {
             bus.idle();
-            return;
+            return true;
         }
         let nmi = bus.poll_nmi();
         if self.waiting {
             if nmi {
                 self.waiting = false;
-                self.interrupt(bus, Int::Nmi);
-                return;
+                self.interrupt::<Interp, B>(bus, Int::Nmi);
+                return true;
             }
             if bus.irq_line() {
                 self.waiting = false;
                 if !self.irq_inhibit {
-                    self.interrupt(bus, Int::Irq);
-                    return;
+                    self.interrupt::<Interp, B>(bus, Int::Irq);
+                    return true;
                 }
                 // Masked IRQ: fall through and run the instruction after WAI.
             } else {
                 bus.idle();
-                return;
+                return true;
             }
         } else if nmi {
-            self.interrupt(bus, Int::Nmi);
-            return;
+            self.interrupt::<Interp, B>(bus, Int::Nmi);
+            return true;
         } else if !self.irq_inhibit && bus.irq_line() {
-            self.interrupt(bus, Int::Irq);
-            return;
+            self.interrupt::<Interp, B>(bus, Int::Irq);
+            return true;
         }
+        false
+    }
 
+    /// Run ONE instruction in lifted form, after a [`Cpu::poll`] that returned false.
+    ///
+    /// `addr` is the 24-bit address of the opcode, `op` the opcode and `operands` the bytes after it (unused ones
+    /// 0). Bus traffic and timing are identical to the interpreter, except that each program-bus fetch cycle
+    /// (opcode and operand bytes) calls `bus.fetch(address_of_that_byte)` and uses the supplied byte instead of
+    /// reading memory. `pc`/`pbr`/`irq_inhibit` are updated exactly as `step` does. `M`/`X` are the 16-bit
+    /// widths known at generation time (in emulation mode pass `false, false`); the caller guarantees they
+    /// match the live flags. Intended for instructions other than WAI/STP/MVN/MVP/BRK/COP/WDM, which the
+    /// lifter ends blocks at; they are nevertheless executed correctly (one MVN/MVP iteration per call, BRK/COP
+    /// with the supplied signature byte, WDM skipping its byte).
+    #[inline(always)]
+    pub fn exec_lifted<B: Bus, const M: bool, const X: bool>(
+        &mut self,
+        bus: &mut B,
+        addr: u32,
+        op: u8,
+        operands: [u8; 3],
+    ) {
         if self.e {
             self.s = 0x100 | (self.s & 0xff);
         }
-        let op = self.fetch8(bus);
+        self.pbr = (addr >> 16) as u8;
+        bus.fetch(addr);
+        self.pc = (addr as u16).wrapping_add(1);
+        self.ops = [0, operands[0], operands[1], operands[2]];
+        self.opi = 1;
+        self.run::<Fixed<M, X>, B>(bus, op);
+    }
+
+    #[inline(always)]
+    fn run<W: Ctx, B: Bus>(&mut self, bus: &mut B, op: u8) {
         let i_before = self.p & I != 0;
-        self.exec(bus, op);
+        self.exec::<W, B>(bus, op);
         if self.e {
             self.s = 0x100 | (self.s & 0xff);
         }
@@ -203,16 +294,24 @@ impl Cpu {
     }
 
     #[inline]
-    fn fetch8<B: Bus>(&mut self, bus: &mut B) -> u8 {
-        let v = bus.read(self.pc_addr());
+    fn fetch8<W: Ctx, B: Bus>(&mut self, bus: &mut B) -> u8 {
+        let v = if W::LIFTED {
+            let a = self.pc_addr();
+            bus.fetch(a);
+            let v = self.ops[self.opi as usize & 3];
+            self.opi = self.opi.wrapping_add(1);
+            v
+        } else {
+            bus.read(self.pc_addr())
+        };
         self.pc = self.pc.wrapping_add(1);
         v
     }
 
     #[inline]
-    fn fetch16<B: Bus>(&mut self, bus: &mut B) -> u16 {
-        let lo = self.fetch8(bus) as u16;
-        let hi = self.fetch8(bus) as u16;
+    fn fetch16<W: Ctx, B: Bus>(&mut self, bus: &mut B) -> u16 {
+        let lo = self.fetch8::<W, B>(bus) as u16;
+        let hi = self.fetch8::<W, B>(bus) as u16;
         hi << 8 | lo
     }
 
@@ -314,38 +413,38 @@ impl Cpu {
     }
 
     /// Indexed-address internal cycle: always for writes and 16-bit index, else only on a page crossing.
-    fn index_cycle<B: Bus>(&mut self, bus: &mut B, base: u32, ea: u32, write: bool) {
-        if write || self.x_wide() || (base ^ ea) & 0xff00 != 0 {
+    fn index_cycle<W: Ctx, B: Bus>(&mut self, bus: &mut B, base: u32, ea: u32, write: bool) {
+        if write || W::x(self) || (base ^ ea) & 0xff00 != 0 {
             bus.idle();
         }
     }
 
     /// Run the address cycles of `mode` and return the effective address. `w`: write/RMW access (forces index cycles).
-    fn ea<B: Bus>(&mut self, bus: &mut B, mode: Mode, w: bool) -> Addr {
+    fn ea<W: Ctx, B: Bus>(&mut self, bus: &mut B, mode: Mode, w: bool) -> Addr {
         let dbr = (self.dbr as u32) << 16;
         match mode {
             Mode::Imm => unreachable!(),
             Mode::Dp => {
-                let o = self.fetch8(bus);
+                let o = self.fetch8::<W, B>(bus);
                 self.dp_penalty(bus);
                 Self::bank0(self.dp_eff(o, 0))
             }
             Mode::DpX | Mode::DpY => {
-                let o = self.fetch8(bus);
+                let o = self.fetch8::<W, B>(bus);
                 self.dp_penalty(bus);
                 bus.idle();
                 let idx = if mode == Mode::DpX { self.x } else { self.y };
                 Self::bank0(self.dp_eff(o, idx))
             }
             Mode::Ind => {
-                let o = self.fetch8(bus);
+                let o = self.fetch8::<W, B>(bus);
                 self.dp_penalty(bus);
                 let p = self.dp_eff(o, 0);
                 let ptr = self.read_ptr16(bus, p);
                 Self::lin(dbr | ptr as u32)
             }
             Mode::IndX => {
-                let o = self.fetch8(bus);
+                let o = self.fetch8::<W, B>(bus);
                 self.dp_penalty(bus);
                 bus.idle();
                 let p = self.dp_eff(o, self.x);
@@ -353,55 +452,55 @@ impl Cpu {
                 Self::lin(dbr | ptr as u32)
             }
             Mode::IndY => {
-                let o = self.fetch8(bus);
+                let o = self.fetch8::<W, B>(bus);
                 self.dp_penalty(bus);
                 let p = self.dp_eff(o, 0);
                 let ptr = self.read_ptr16(bus, p);
                 let base = dbr | ptr as u32;
                 let ea = base.wrapping_add(self.y as u32) & 0xff_ffff;
-                self.index_cycle(bus, base, ea, w);
+                self.index_cycle::<W, B>(bus, base, ea, w);
                 Self::lin(ea)
             }
             Mode::IndL => {
-                let o = self.fetch8(bus);
+                let o = self.fetch8::<W, B>(bus);
                 self.dp_penalty(bus);
                 let p = self.dp_eff(o, 0);
                 let ptr = self.read_ptr24(bus, p);
                 Self::lin(ptr)
             }
             Mode::IndLY => {
-                let o = self.fetch8(bus);
+                let o = self.fetch8::<W, B>(bus);
                 self.dp_penalty(bus);
                 let p = self.dp_eff(o, 0);
                 let ptr = self.read_ptr24(bus, p);
                 Self::lin(ptr.wrapping_add(self.y as u32))
             }
             Mode::Abs => {
-                let a = self.fetch16(bus);
+                let a = self.fetch16::<W, B>(bus);
                 Self::lin(dbr | a as u32)
             }
             Mode::AbsX | Mode::AbsY => {
-                let a = self.fetch16(bus);
+                let a = self.fetch16::<W, B>(bus);
                 let base = dbr | a as u32;
                 let idx = if mode == Mode::AbsX { self.x } else { self.y };
                 let ea = base.wrapping_add(idx as u32) & 0xff_ffff;
-                self.index_cycle(bus, base, ea, w);
+                self.index_cycle::<W, B>(bus, base, ea, w);
                 Self::lin(ea)
             }
             Mode::Long | Mode::LongX => {
-                let a = self.fetch16(bus) as u32;
-                let bank = self.fetch8(bus) as u32;
+                let a = self.fetch16::<W, B>(bus) as u32;
+                let bank = self.fetch8::<W, B>(bus) as u32;
                 let base = bank << 16 | a;
                 let idx = if mode == Mode::LongX { self.x as u32 } else { 0 };
                 Self::lin(base.wrapping_add(idx))
             }
             Mode::Sr => {
-                let o = self.fetch8(bus);
+                let o = self.fetch8::<W, B>(bus);
                 bus.idle();
                 Self::bank0(self.s.wrapping_add(o as u16))
             }
             Mode::SrIndY => {
-                let o = self.fetch8(bus);
+                let o = self.fetch8::<W, B>(bus);
                 bus.idle();
                 let p = self.s.wrapping_add(o as u16);
                 let lo = bus.read(p as u32) as u32;
@@ -413,22 +512,22 @@ impl Cpu {
         }
     }
 
-    fn read_operand<B: Bus>(&mut self, bus: &mut B, mode: Mode, wide: bool) -> u16 {
+    fn read_operand<W: Ctx, B: Bus>(&mut self, bus: &mut B, mode: Mode, wide: bool) -> u16 {
         if mode == Mode::Imm {
             if wide {
-                self.fetch16(bus)
+                self.fetch16::<W, B>(bus)
             } else {
-                self.fetch8(bus) as u16
+                self.fetch8::<W, B>(bus) as u16
             }
         } else {
-            let ea = self.ea(bus, mode, false);
+            let ea = self.ea::<W, B>(bus, mode, false);
             self.read_data(bus, ea, wide)
         }
     }
 
-    fn rmw<B: Bus>(&mut self, bus: &mut B, mode: Mode, f: impl FnOnce(u8, u16, bool) -> (u16, u8)) {
-        let wide = self.m_wide();
-        let ea = self.ea(bus, mode, true);
+    fn rmw<W: Ctx, B: Bus, F: FnOnce(u8, u16, bool) -> (u16, u8)>(&mut self, bus: &mut B, mode: Mode, f: F) {
+        let wide = W::m(self);
+        let ea = self.ea::<W, B>(bus, mode, true);
         let v = self.read_data(bus, ea, wide);
         bus.idle();
         let (r, p) = f(self.p, v, wide);
@@ -456,14 +555,14 @@ impl Cpu {
 
     // ---- instruction groups ------------------------------------------------------------------------------------
 
-    fn alu_op<B: Bus>(&mut self, bus: &mut B, op: u8, mode: Mode) {
-        let wide = self.m_wide();
+    fn alu_op<W: Ctx, B: Bus>(&mut self, bus: &mut B, op: u8, mode: Mode) {
+        let wide = W::m(self);
         if op == 4 {
-            let ea = self.ea(bus, mode, true);
+            let ea = self.ea::<W, B>(bus, mode, true);
             self.write_data(bus, ea, self.a, wide);
             return;
         }
-        let v = self.read_operand(bus, mode, wide);
+        let v = self.read_operand::<W, B>(bus, mode, wide);
         let a = self.a_val(wide);
         let (r, p) = match op {
             0 => alu::ora(self.p, a, v, wide),
@@ -481,27 +580,27 @@ impl Cpu {
         self.set_a(r, wide);
     }
 
-    fn compare<B: Bus>(&mut self, bus: &mut B, reg: u16, mode: Mode) {
-        let wide = self.x_wide();
-        let v = self.read_operand(bus, mode, wide);
+    fn compare<W: Ctx, B: Bus>(&mut self, bus: &mut B, reg: u16, mode: Mode) {
+        let wide = W::x(self);
+        let v = self.read_operand::<W, B>(bus, mode, wide);
         let r = if wide { reg } else { reg & 0xff };
         self.p = alu::cmp(self.p, r, v, wide);
     }
 
-    fn load_index<B: Bus>(&mut self, bus: &mut B, mode: Mode) -> u16 {
-        let wide = self.x_wide();
-        let v = self.read_operand(bus, mode, wide);
+    fn load_index<W: Ctx, B: Bus>(&mut self, bus: &mut B, mode: Mode) -> u16 {
+        let wide = W::x(self);
+        let v = self.read_operand::<W, B>(bus, mode, wide);
         self.p = alu::set_nz(self.p, v, wide);
         v
     }
 
-    fn store<B: Bus>(&mut self, bus: &mut B, mode: Mode, v: u16, wide: bool) {
-        let ea = self.ea(bus, mode, true);
+    fn store<W: Ctx, B: Bus>(&mut self, bus: &mut B, mode: Mode, v: u16, wide: bool) {
+        let ea = self.ea::<W, B>(bus, mode, true);
         self.write_data(bus, ea, v, wide);
     }
 
-    fn branch<B: Bus>(&mut self, bus: &mut B, cond: bool) {
-        let off = self.fetch8(bus) as i8;
+    fn branch<W: Ctx, B: Bus>(&mut self, bus: &mut B, cond: bool) {
+        let off = self.fetch8::<W, B>(bus) as i8;
         if cond {
             bus.idle();
             let t = self.pc.wrapping_add(off as u16);
@@ -525,11 +624,11 @@ impl Cpu {
         self.p = alu::set_nz(self.p, v, wide);
     }
 
-    fn interrupt<B: Bus>(&mut self, bus: &mut B, kind: Int) {
+    fn interrupt<W: Ctx, B: Bus>(&mut self, bus: &mut B, kind: Int) {
         match kind {
             Int::Brk | Int::Cop => {
                 // The opcode has been fetched; fetch the signature byte (PC advances past it).
-                self.fetch8(bus);
+                self.fetch8::<W, B>(bus);
             }
             Int::Irq | Int::Nmi => {
                 bus.read(self.pc_addr());
@@ -569,13 +668,13 @@ impl Cpu {
         }
     }
 
-    fn block_move<B: Bus>(&mut self, bus: &mut B, inc: bool) {
-        let dst = self.fetch8(bus);
-        let src = self.fetch8(bus);
+    fn block_move<W: Ctx, B: Bus>(&mut self, bus: &mut B, inc: bool) {
+        let dst = self.fetch8::<W, B>(bus);
+        let src = self.fetch8::<W, B>(bus);
         self.dbr = dst;
         let v = bus.read((src as u32) << 16 | self.x as u32);
         bus.write((dst as u32) << 16 | self.y as u32, v);
-        let wide = self.x_wide();
+        let wide = W::x(self);
         let step = |r: u16| -> u16 {
             let n = if inc { r.wrapping_add(1) } else { r.wrapping_sub(1) };
             if wide {
@@ -594,7 +693,8 @@ impl Cpu {
         }
     }
 
-    fn exec<B: Bus>(&mut self, bus: &mut B, op: u8) {
+    #[inline(always)]
+    fn exec<W: Ctx, B: Bus>(&mut self, bus: &mut B, op: u8) {
         use Mode::*;
         // Regular ALU group (ORA AND EOR ADC STA LDA CMP SBC) in all its addressing modes.
         let alu_mode = match op & 3 {
@@ -621,45 +721,45 @@ impl Cpu {
             _ => None,
         };
         if let Some(mode) = alu_mode {
-            self.alu_op(bus, op >> 5, mode);
+            self.alu_op::<W, B>(bus, op >> 5, mode);
             return;
         }
-        let xw = self.x_wide();
-        let mw = self.m_wide();
+        let xw = W::x(self);
+        let mw = W::m(self);
         match op {
             // -- control flow --
-            0x00 => self.interrupt(bus, Int::Brk),
-            0x02 => self.interrupt(bus, Int::Cop),
-            0x10 => self.branch(bus, self.p & alu::N == 0),
-            0x30 => self.branch(bus, self.p & alu::N != 0),
-            0x50 => self.branch(bus, self.p & alu::V == 0),
-            0x70 => self.branch(bus, self.p & alu::V != 0),
-            0x80 => self.branch(bus, true),
-            0x90 => self.branch(bus, self.p & C == 0),
-            0xb0 => self.branch(bus, self.p & C != 0),
-            0xd0 => self.branch(bus, self.p & alu::Z == 0),
-            0xf0 => self.branch(bus, self.p & alu::Z != 0),
+            0x00 => self.interrupt::<W, B>(bus, Int::Brk),
+            0x02 => self.interrupt::<W, B>(bus, Int::Cop),
+            0x10 => self.branch::<W, B>(bus, self.p & alu::N == 0),
+            0x30 => self.branch::<W, B>(bus, self.p & alu::N != 0),
+            0x50 => self.branch::<W, B>(bus, self.p & alu::V == 0),
+            0x70 => self.branch::<W, B>(bus, self.p & alu::V != 0),
+            0x80 => self.branch::<W, B>(bus, true),
+            0x90 => self.branch::<W, B>(bus, self.p & C == 0),
+            0xb0 => self.branch::<W, B>(bus, self.p & C != 0),
+            0xd0 => self.branch::<W, B>(bus, self.p & alu::Z == 0),
+            0xf0 => self.branch::<W, B>(bus, self.p & alu::Z != 0),
             0x82 => {
-                let off = self.fetch16(bus);
+                let off = self.fetch16::<W, B>(bus);
                 bus.idle();
                 self.pc = self.pc.wrapping_add(off);
             }
             0x4c => {
-                self.pc = self.fetch16(bus);
+                self.pc = self.fetch16::<W, B>(bus);
             }
             0x5c => {
-                let a = self.fetch16(bus);
-                let bank = self.fetch8(bus);
+                let a = self.fetch16::<W, B>(bus);
+                let bank = self.fetch8::<W, B>(bus);
                 self.pc = a;
                 self.pbr = bank;
             }
             0x6c => {
-                let a = self.fetch16(bus);
+                let a = self.fetch16::<W, B>(bus);
                 let ea = Self::bank0(a);
                 self.pc = self.read16(bus, ea);
             }
             0xdc => {
-                let a = self.fetch16(bus);
+                let a = self.fetch16::<W, B>(bus);
                 let lo = bus.read(a as u32) as u16;
                 let hi = bus.read(a.wrapping_add(1) as u32) as u16;
                 let bank = bus.read(a.wrapping_add(2) as u32);
@@ -667,7 +767,7 @@ impl Cpu {
                 self.pbr = bank;
             }
             0x7c => {
-                let a = self.fetch16(bus);
+                let a = self.fetch16::<W, B>(bus);
                 bus.idle();
                 let p = a.wrapping_add(self.x);
                 let lo = bus.read((self.pbr as u32) << 16 | p as u32) as u16;
@@ -675,17 +775,17 @@ impl Cpu {
                 self.pc = hi << 8 | lo;
             }
             0x20 => {
-                let a = self.fetch16(bus);
+                let a = self.fetch16::<W, B>(bus);
                 bus.idle();
                 let ret = self.pc.wrapping_sub(1);
                 self.push16(bus, ret, false);
                 self.pc = a;
             }
             0xfc => {
-                let lo = self.fetch8(bus) as u16;
+                let lo = self.fetch8::<W, B>(bus) as u16;
                 let ret = self.pc;
                 self.push16(bus, ret, true);
-                let hi = self.fetch8(bus) as u16;
+                let hi = self.fetch8::<W, B>(bus) as u16;
                 bus.idle();
                 let p = (hi << 8 | lo).wrapping_add(self.x);
                 let l = bus.read((self.pbr as u32) << 16 | p as u32) as u16;
@@ -693,11 +793,11 @@ impl Cpu {
                 self.pc = h << 8 | l;
             }
             0x22 => {
-                let a = self.fetch16(bus);
+                let a = self.fetch16::<W, B>(bus);
                 let pbr = self.pbr;
                 self.push(bus, pbr, true);
                 bus.idle();
-                let bank = self.fetch8(bus);
+                let bank = self.fetch8::<W, B>(bus);
                 let ret = self.pc.wrapping_sub(1);
                 self.push16(bus, ret, true);
                 self.pc = a;
@@ -776,13 +876,13 @@ impl Cpu {
                 self.p |= D;
             }
             0xc2 => {
-                let m = self.fetch8(bus);
+                let m = self.fetch8::<W, B>(bus);
                 bus.idle();
                 let p = self.p & !m;
                 self.set_flags(p);
             }
             0xe2 => {
-                let m = self.fetch8(bus);
+                let m = self.fetch8::<W, B>(bus);
                 bus.idle();
                 let p = self.p | m;
                 self.set_flags(p);
@@ -886,25 +986,25 @@ impl Cpu {
                 self.dbr = v;
             }
             0xf4 => {
-                let v = self.fetch16(bus);
+                let v = self.fetch16::<W, B>(bus);
                 self.push16(bus, v, true);
             }
             0xd4 => {
-                let o = self.fetch8(bus);
+                let o = self.fetch8::<W, B>(bus);
                 self.dp_penalty(bus);
                 let p = self.dp_eff(o, 0);
                 let v = self.read16(bus, Self::bank0(p)); // PEI never page-wraps
                 self.push16(bus, v, true);
             }
             0x62 => {
-                let off = self.fetch16(bus);
+                let off = self.fetch16::<W, B>(bus);
                 bus.idle();
                 let v = self.pc.wrapping_add(off);
                 self.push16(bus, v, true);
             }
             // -- block moves --
-            0x44 => self.block_move(bus, false),
-            0x54 => self.block_move(bus, true),
+            0x44 => self.block_move::<W, B>(bus, false),
+            0x54 => self.block_move::<W, B>(bus, true),
             // -- transfers --
             0xaa => {
                 bus.idle();
@@ -994,37 +1094,37 @@ impl Cpu {
                 self.set_a(r, mw);
             }
             // -- memory read-modify-write --
-            0x06 => self.rmw(bus, Dp, alu::asl),
-            0x0e => self.rmw(bus, Abs, alu::asl),
-            0x16 => self.rmw(bus, DpX, alu::asl),
-            0x1e => self.rmw(bus, AbsX, alu::asl),
-            0x26 => self.rmw(bus, Dp, alu::rol),
-            0x2e => self.rmw(bus, Abs, alu::rol),
-            0x36 => self.rmw(bus, DpX, alu::rol),
-            0x3e => self.rmw(bus, AbsX, alu::rol),
-            0x46 => self.rmw(bus, Dp, alu::lsr),
-            0x4e => self.rmw(bus, Abs, alu::lsr),
-            0x56 => self.rmw(bus, DpX, alu::lsr),
-            0x5e => self.rmw(bus, AbsX, alu::lsr),
-            0x66 => self.rmw(bus, Dp, alu::ror),
-            0x6e => self.rmw(bus, Abs, alu::ror),
-            0x76 => self.rmw(bus, DpX, alu::ror),
-            0x7e => self.rmw(bus, AbsX, alu::ror),
-            0xc6 => self.rmw(bus, Dp, alu::dec),
-            0xce => self.rmw(bus, Abs, alu::dec),
-            0xd6 => self.rmw(bus, DpX, alu::dec),
-            0xde => self.rmw(bus, AbsX, alu::dec),
-            0xe6 => self.rmw(bus, Dp, alu::inc),
-            0xee => self.rmw(bus, Abs, alu::inc),
-            0xf6 => self.rmw(bus, DpX, alu::inc),
-            0xfe => self.rmw(bus, AbsX, alu::inc),
+            0x06 => self.rmw::<W, B, _>(bus, Dp, alu::asl),
+            0x0e => self.rmw::<W, B, _>(bus, Abs, alu::asl),
+            0x16 => self.rmw::<W, B, _>(bus, DpX, alu::asl),
+            0x1e => self.rmw::<W, B, _>(bus, AbsX, alu::asl),
+            0x26 => self.rmw::<W, B, _>(bus, Dp, alu::rol),
+            0x2e => self.rmw::<W, B, _>(bus, Abs, alu::rol),
+            0x36 => self.rmw::<W, B, _>(bus, DpX, alu::rol),
+            0x3e => self.rmw::<W, B, _>(bus, AbsX, alu::rol),
+            0x46 => self.rmw::<W, B, _>(bus, Dp, alu::lsr),
+            0x4e => self.rmw::<W, B, _>(bus, Abs, alu::lsr),
+            0x56 => self.rmw::<W, B, _>(bus, DpX, alu::lsr),
+            0x5e => self.rmw::<W, B, _>(bus, AbsX, alu::lsr),
+            0x66 => self.rmw::<W, B, _>(bus, Dp, alu::ror),
+            0x6e => self.rmw::<W, B, _>(bus, Abs, alu::ror),
+            0x76 => self.rmw::<W, B, _>(bus, DpX, alu::ror),
+            0x7e => self.rmw::<W, B, _>(bus, AbsX, alu::ror),
+            0xc6 => self.rmw::<W, B, _>(bus, Dp, alu::dec),
+            0xce => self.rmw::<W, B, _>(bus, Abs, alu::dec),
+            0xd6 => self.rmw::<W, B, _>(bus, DpX, alu::dec),
+            0xde => self.rmw::<W, B, _>(bus, AbsX, alu::dec),
+            0xe6 => self.rmw::<W, B, _>(bus, Dp, alu::inc),
+            0xee => self.rmw::<W, B, _>(bus, Abs, alu::inc),
+            0xf6 => self.rmw::<W, B, _>(bus, DpX, alu::inc),
+            0xfe => self.rmw::<W, B, _>(bus, AbsX, alu::inc),
             0x04 | 0x0c => {
                 let a = self.a_val(mw);
-                self.rmw(bus, if op == 0x04 { Dp } else { Abs }, |p, v, w| alu::tsb(p, a, v, w));
+                self.rmw::<W, B, _>(bus, if op == 0x04 { Dp } else { Abs }, |p, v, w| alu::tsb(p, a, v, w));
             }
             0x14 | 0x1c => {
                 let a = self.a_val(mw);
-                self.rmw(bus, if op == 0x14 { Dp } else { Abs }, |p, v, w| alu::trb(p, a, v, w));
+                self.rmw::<W, B, _>(bus, if op == 0x14 { Dp } else { Abs }, |p, v, w| alu::trb(p, a, v, w));
             }
             // -- BIT --
             0x24 | 0x2c | 0x34 | 0x3c => {
@@ -1034,41 +1134,41 @@ impl Cpu {
                     0x34 => DpX,
                     _ => AbsX,
                 };
-                let v = self.read_operand(bus, mode, mw);
+                let v = self.read_operand::<W, B>(bus, mode, mw);
                 self.p = alu::bit(self.p, self.a_val(mw), v, mw);
             }
             0x89 => {
-                let v = self.read_operand(bus, Imm, mw);
+                let v = self.read_operand::<W, B>(bus, Imm, mw);
                 self.p = alu::bit_imm(self.p, self.a_val(mw), v, mw);
             }
             // -- STZ / STX / STY --
-            0x64 => self.store(bus, Dp, 0, mw),
-            0x74 => self.store(bus, DpX, 0, mw),
-            0x9c => self.store(bus, Abs, 0, mw),
-            0x9e => self.store(bus, AbsX, 0, mw),
-            0x86 => self.store(bus, Dp, self.x, xw),
-            0x8e => self.store(bus, Abs, self.x, xw),
-            0x96 => self.store(bus, DpY, self.x, xw),
-            0x84 => self.store(bus, Dp, self.y, xw),
-            0x8c => self.store(bus, Abs, self.y, xw),
-            0x94 => self.store(bus, DpX, self.y, xw),
+            0x64 => self.store::<W, B>(bus, Dp, 0, mw),
+            0x74 => self.store::<W, B>(bus, DpX, 0, mw),
+            0x9c => self.store::<W, B>(bus, Abs, 0, mw),
+            0x9e => self.store::<W, B>(bus, AbsX, 0, mw),
+            0x86 => self.store::<W, B>(bus, Dp, self.x, xw),
+            0x8e => self.store::<W, B>(bus, Abs, self.x, xw),
+            0x96 => self.store::<W, B>(bus, DpY, self.x, xw),
+            0x84 => self.store::<W, B>(bus, Dp, self.y, xw),
+            0x8c => self.store::<W, B>(bus, Abs, self.y, xw),
+            0x94 => self.store::<W, B>(bus, DpX, self.y, xw),
             // -- LDX / LDY / CPX / CPY --
-            0xa2 => self.x = self.load_index(bus, Imm),
-            0xa6 => self.x = self.load_index(bus, Dp),
-            0xae => self.x = self.load_index(bus, Abs),
-            0xb6 => self.x = self.load_index(bus, DpY),
-            0xbe => self.x = self.load_index(bus, AbsY),
-            0xa0 => self.y = self.load_index(bus, Imm),
-            0xa4 => self.y = self.load_index(bus, Dp),
-            0xac => self.y = self.load_index(bus, Abs),
-            0xb4 => self.y = self.load_index(bus, DpX),
-            0xbc => self.y = self.load_index(bus, AbsX),
-            0xe0 => self.compare(bus, self.x, Imm),
-            0xe4 => self.compare(bus, self.x, Dp),
-            0xec => self.compare(bus, self.x, Abs),
-            0xc0 => self.compare(bus, self.y, Imm),
-            0xc4 => self.compare(bus, self.y, Dp),
-            0xcc => self.compare(bus, self.y, Abs),
+            0xa2 => self.x = self.load_index::<W, B>(bus, Imm),
+            0xa6 => self.x = self.load_index::<W, B>(bus, Dp),
+            0xae => self.x = self.load_index::<W, B>(bus, Abs),
+            0xb6 => self.x = self.load_index::<W, B>(bus, DpY),
+            0xbe => self.x = self.load_index::<W, B>(bus, AbsY),
+            0xa0 => self.y = self.load_index::<W, B>(bus, Imm),
+            0xa4 => self.y = self.load_index::<W, B>(bus, Dp),
+            0xac => self.y = self.load_index::<W, B>(bus, Abs),
+            0xb4 => self.y = self.load_index::<W, B>(bus, DpX),
+            0xbc => self.y = self.load_index::<W, B>(bus, AbsX),
+            0xe0 => self.compare::<W, B>(bus, self.x, Imm),
+            0xe4 => self.compare::<W, B>(bus, self.x, Dp),
+            0xec => self.compare::<W, B>(bus, self.x, Abs),
+            0xc0 => self.compare::<W, B>(bus, self.y, Imm),
+            0xc4 => self.compare::<W, B>(bus, self.y, Dp),
+            0xcc => self.compare::<W, B>(bus, self.y, Abs),
             _ => unreachable!("opcode {op:#04x}"),
         }
     }
