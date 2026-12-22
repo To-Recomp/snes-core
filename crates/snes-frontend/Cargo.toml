@@ -13,4 +13,5 @@ snes = { path = "../snes" }
 winit = "0.30"
 softbuffer = "0.4"
 cpal = "0.15"
+gilrs = "0.11"
 png = "0.17"

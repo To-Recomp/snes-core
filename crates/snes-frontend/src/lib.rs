@@ -3,6 +3,7 @@ pub mod audio;
 pub mod cli;
 pub mod headless;
 pub mod input;
+pub mod pad;
 pub mod resample;
 pub mod save;
 pub mod windowed;

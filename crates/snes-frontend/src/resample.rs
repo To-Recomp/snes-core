@@ -1,6 +1,7 @@
 //! Linear stereo resampler, pull based.
 
 pub struct Resampler {
+    base: f64,
     step: f64,
     frac: f64,
     cur: [i16; 2],
@@ -10,7 +11,13 @@ pub struct Resampler {
 impl Resampler {
     /// `step` = source_rate / dest_rate.
     pub fn new(src_rate: u32, dst_rate: u32) -> Self {
-        Resampler { step: src_rate as f64 / dst_rate as f64, frac: 0.0, cur: [0; 2], next: [0; 2] }
+        let step = src_rate as f64 / dst_rate as f64;
+        Resampler { base: step, step, frac: 0.0, cur: [0; 2], next: [0; 2] }
+    }
+
+    /// Multiply the nominal step by `scale` (1.0 = exact ratio); takes effect on the next output frame.
+    pub fn set_scale(&mut self, scale: f64) {
+        self.step = self.base * scale;
     }
 
     /// Produce one output frame. `pull` supplies source frames; when it returns None (underrun)
