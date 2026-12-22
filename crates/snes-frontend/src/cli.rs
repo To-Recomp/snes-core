@@ -1,12 +1,15 @@
 //! Command line shared by `snes-run` and game players that link recompiled code (`top-sfc`).
 use crate::save::{load_save, save_path_for};
-use crate::{run_headless, run_windowed, HeadlessOpts, Poke, WindowOpts};
+use crate::{run_headless, run_windowed, HeadlessOpts, Poke, Script, WindowOpts};
 use std::path::PathBuf;
 
 fn usage(prog: &str) -> String {
     format!(
         "usage: {prog} <rom.sfc|rom.smc> [--headless] [--frames N] [--script keys.txt] [--dump-every K] \
-[--dump-from N] [--dump-dir DIR] [--wav FILE] [--stats] [--poke FRAME:ADDR:VAL]... [--no-audio] [--scale N] [--save FILE]\n\
+[--dump-from N] [--dump-dir DIR] [--wav FILE] [--stats] [--poke FRAME:ADDR:VAL]... [--no-audio] [--scale N] [--fullscreen] [--window] [--speed X] [--save FILE]\n\
+  --speed X       window: emulation speed against real time (1 = real time, 0 = as fast as possible without sound); Tab held = 4x\n\
+  --window        open the window even with --script/--frames/--wav/--poke (the script replaces keyboard and pad, --frames closes the window,\n\
+                  --wav records what is sent to the sound device)\n\
   --interp        ignore recompiled code, interpret everything\n\
   --verify N      run every instruction on a shadow interpreter too; compare registers and time after each block and the\n\
                   full machine state after every N-th block (needs recompiled code, headless)\n\
@@ -21,7 +24,7 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
     let usage = usage(prog);
     let mut args = std::env::args().skip(1);
     let mut rom: Option<PathBuf> = None;
-    let (mut headless, mut interp, mut frames_given) = (false, false, false);
+    let (mut headless, mut interp, mut frames_given, mut window) = (false, false, false, false);
     let mut verify = 0u64;
     let mut h = HeadlessOpts { frames: 600, ..Default::default() };
     let mut w = WindowOpts::default();
@@ -31,6 +34,9 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
         match a.as_str() {
             "--headless" => headless = true,
             "--interp" => interp = true,
+            "--window" => window = true,
+            "--fullscreen" => w.fullscreen = true,
+            "--speed" => w.speed = val("--speed")?.parse().ok().filter(|s: &f64| *s >= 0.0 && s.is_finite()).ok_or("bad --speed")?,
             "--verify" => verify = val("--verify")?.parse().map_err(|_| "bad --verify")?,
             "--coverage" => h.coverage = Some(val("--coverage")?.into()),
             "--frames" => {
@@ -59,12 +65,17 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
         }
     }
     let rom = rom.ok_or(usage.clone())?;
-    if h.dump_dir.is_some() || h.script.is_some() || h.wav.is_some() || frames_given || verify > 0 || h.coverage.is_some() {
+    if window {
+        if headless || h.dump_dir.is_some() || h.coverage.is_some() || verify > 0 {
+            return Err(format!("--window excludes --headless, --dump-dir, --coverage and --verify\n{usage}"));
+        }
+    } else if h.dump_dir.is_some() || h.script.is_some() || h.wav.is_some() || frames_given || verify > 0 || h.coverage.is_some() {
         headless = true;
     }
     let data = std::fs::read(&rom).map_err(|e| format!("{}: {e}", rom.display()))?;
-    // Headless runs are tests: they touch a save only when `--save` names one. Windowed play keeps `<rom>.srm`.
-    let save_path = match (&save, headless) {
+    // Headless and scripted runs are tests: they touch a save only when `--save` names one. Windowed play keeps `<rom>.srm`.
+    let test_run = headless || (window && (h.script.is_some() || !h.pokes.is_empty()));
+    let save_path = match (&save, test_run) {
         (Some(p), _) => Some(p.clone()),
         (None, false) => Some(save_path_for(&rom)),
         (None, true) => None,
@@ -95,6 +106,14 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
         run_headless(snes, h)?;
         Ok(())
     } else {
+        if window {
+            if let Some(p) = &h.script {
+                w.script = Some(Script::parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?);
+            }
+            w.max_frames = frames_given.then_some(h.frames);
+            w.pokes = std::mem::take(&mut h.pokes);
+            w.wav = h.wav.take();
+        }
         w.title = rom.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "snes".into());
         w.save_path = save_path;
         run_windowed(snes, w)

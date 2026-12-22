@@ -1,18 +1,22 @@
 //! winit + softbuffer window with cpal audio and frame pacing.
 use crate::audio::AudioOut;
-use crate::input::map_key;
+use crate::headless::wav_bytes;
+use crate::input::{map_key, Poke, Script};
+use crate::pad::Gamepad;
 use crate::save::write_save;
 use crate::FB_W;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
+use winit::keyboard::KeyCode;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::PhysicalKey;
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 pub struct WindowOpts {
     pub title: String,
@@ -20,11 +24,33 @@ pub struct WindowOpts {
     pub save_path: Option<PathBuf>,
     pub no_audio: bool,
     pub stats: bool,
+    pub fullscreen: bool,
+    /// Emulation speed against real time (1.0 = real time, 0 = as fast as possible, no sound); Tab held = 4x.
+    pub speed: f64,
+    /// Scripted input instead of keyboard and pad (reproducible runs and tests); `frames` and `pokes` as in headless runs.
+    pub script: Option<Script>,
+    pub pokes: Vec<Poke>,
+    /// Exit after this many frames.
+    pub max_frames: Option<u64>,
+    /// Write every audio sample handed to the sound device (32 kHz stereo, before resampling) here on exit.
+    pub wav: Option<PathBuf>,
 }
 
 impl Default for WindowOpts {
     fn default() -> Self {
-        WindowOpts { title: "snes".into(), scale: 3, save_path: None, no_audio: false, stats: false }
+        WindowOpts {
+            title: "snes".into(),
+            scale: 3,
+            save_path: None,
+            no_audio: false,
+            stats: false,
+            fullscreen: false,
+            speed: 1.0,
+            script: None,
+            pokes: Vec::new(),
+            max_frames: None,
+            wav: None,
+        }
     }
 }
 
@@ -34,22 +60,52 @@ struct App {
     window: Option<Arc<Window>>,
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
     audio: Option<AudioOut>,
+    pad: Option<Gamepad>,
     keys: u16,
+    alt: bool,
+    fast_key: bool,
+    cur_speed: f64,
     next_frame: Instant,
+    last_frame: Instant,
+    last_elapsed: u32,
+    max_gap: Duration,
     stat_t: Instant,
     stat_frames: u32,
     abuf: Vec<i16>,
+    recorded: Vec<i16>,
     frame_dur: Duration,
+    frames: u64,
+    next_poke: usize,
 }
 
 impl App {
-    fn frame(&mut self) {
-        self.snes.set_pad(0, self.keys);
+    /// Run one `run_frame`; returns the video frames of emulated time it covered (a long DMA in forced blank spans several).
+    fn frame(&mut self) -> u32 {
+        self.frames += 1;
+        while self.next_poke < self.opts.pokes.len() && self.opts.pokes[self.next_poke].frame <= self.frames {
+            let p = self.opts.pokes[self.next_poke];
+            self.snes.poke_wram(p.addr, p.val);
+            self.next_poke += 1;
+        }
+        let keys = match self.opts.script.as_mut() {
+            Some(s) => s.keys_at(self.frames),
+            None => self.keys | self.pad.as_mut().map_or(0, |p| p.poll()),
+        };
+        self.snes.set_pad(0, keys);
+        let now = Instant::now();
+        self.max_gap = self.max_gap.max((now - self.last_frame).div_f64(self.last_elapsed as f64));
+        self.last_frame = now;
+        let f0 = self.snes.frame_count();
         self.snes.run_frame();
+        let elapsed = (self.snes.frame_count() - f0).max(1) as u32;
+        self.last_elapsed = elapsed;
         self.abuf.clear();
         self.snes.take_audio(&mut self.abuf);
-        if let Some(a) = &self.audio {
+        if let (Some(a), true) = (&self.audio, self.cur_speed == 1.0) {
             a.push(&self.abuf);
+        }
+        if self.opts.wav.is_some() {
+            self.recorded.extend_from_slice(&self.abuf);
         }
         if self.snes.sram_dirty() {
             if let Some(p) = &self.opts.save_path {
@@ -57,11 +113,34 @@ impl App {
             }
             self.snes.clear_sram_dirty();
         }
-        self.stat_frames += 1;
+        self.stat_frames += elapsed;
         if self.opts.stats && self.stat_t.elapsed() >= Duration::from_secs(2) {
-            eprintln!("{:.1} fps", self.stat_frames as f64 / self.stat_t.elapsed().as_secs_f64());
+            let audio = self.audio.as_ref().map_or(String::new(), |a| {
+                let c = a.counters();
+                format!(
+                    ", audio queue {} ms, underrun {} frames, dropped {} frames",
+                    a.queued() * 1000 / crate::AUDIO_RATE as usize,
+                    c.underrun_frames.load(Ordering::Relaxed),
+                    c.dropped_frames.load(Ordering::Relaxed)
+                )
+            });
+            eprintln!(
+                "{:.2} fps, longest frame interval {:.1} ms{audio}, frame {}",
+                self.stat_frames as f64 / self.stat_t.elapsed().as_secs_f64(),
+                self.max_gap.as_secs_f64() * 1000.0,
+                self.frames
+            );
             self.stat_t = Instant::now();
             self.stat_frames = 0;
+            self.max_gap = Duration::ZERO;
+        }
+        elapsed
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        if let Some(w) = &self.window {
+            let on = w.fullscreen().is_some();
+            w.set_fullscreen((!on).then_some(Fullscreen::Borderless(None)));
         }
     }
 
@@ -103,19 +182,36 @@ impl ApplicationHandler for App {
         let attrs = Window::default_attributes()
             .with_title(self.opts.title.clone())
             .with_inner_size(LogicalSize::new((FB_W as u32 * self.opts.scale) as f64, (rows * self.opts.scale) as f64));
+        let attrs = if self.opts.fullscreen { attrs.with_fullscreen(Some(Fullscreen::Borderless(None))) } else { attrs };
         let w = Arc::new(el.create_window(attrs).expect("window"));
         let ctx = softbuffer::Context::new(w.clone()).expect("softbuffer context");
         self.surface = Some(softbuffer::Surface::new(&ctx, w.clone()).expect("softbuffer surface"));
         self.window = Some(w);
         self.next_frame = Instant::now();
+        self.last_frame = self.next_frame;
         el.set_control_flow(ControlFlow::Poll);
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Focused(false) => {
+                self.keys = 0;
+                self.alt = false;
+                self.fast_key = false;
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(c) = event.physical_key {
+                    let pressed = event.state == ElementState::Pressed;
+                    match c {
+                        KeyCode::AltLeft | KeyCode::AltRight => self.alt = pressed,
+                        KeyCode::Tab => self.fast_key = pressed,
+                        KeyCode::F11 | KeyCode::Enter if pressed && !event.repeat && (c == KeyCode::F11 || self.alt) => {
+                            self.toggle_fullscreen();
+                            return;
+                        }
+                        _ => {}
+                    }
                     let k = map_key(c);
                     if event.state == ElementState::Pressed {
                         self.keys |= k;
@@ -131,11 +227,33 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
+        let speed = if self.fast_key { 4.0 } else { self.opts.speed };
+        if speed != self.cur_speed {
+            self.cur_speed = speed;
+            if let Some(a) = &self.audio {
+                a.clear();
+            }
+            self.next_frame = now;
+        }
         if now >= self.next_frame {
-            self.frame();
-            self.next_frame += self.frame_dur;
-            if self.next_frame + Duration::from_millis(100) < now {
-                self.next_frame = now;
+            // Unlimited speed runs frames for ~10 ms per wake-up so the window keeps being served.
+            let end = now + Duration::from_millis(10);
+            loop {
+                if self.opts.max_frames.is_some_and(|m| self.frames >= m) {
+                    el.exit();
+                    return;
+                }
+                let elapsed = self.frame();
+                if speed > 0.0 {
+                    self.next_frame += self.frame_dur.mul_f64(elapsed as f64 / speed);
+                    if self.next_frame + Duration::from_millis(100) < now {
+                        self.next_frame = now;
+                    }
+                    break;
+                }
+                if Instant::now() >= end {
+                    break;
+                }
             }
             if let Some(w) = &self.window {
                 w.request_redraw();
@@ -155,14 +273,28 @@ pub fn run_windowed(snes: snes::Snes, opts: WindowOpts) -> Result<(), String> {
         window: None,
         surface: None,
         audio,
+        pad: Gamepad::new(),
         keys: 0,
+        alt: false,
+        fast_key: false,
+        cur_speed: 1.0,
         next_frame: Instant::now(),
+        last_frame: Instant::now(),
+        last_elapsed: 1,
+        max_gap: Duration::ZERO,
         stat_t: Instant::now(),
         stat_frames: 0,
         abuf: Vec::new(),
+        recorded: Vec::new(),
         frame_dur,
+        frames: 0,
+        next_poke: 0,
     };
+    app.opts.pokes.sort_by_key(|p| p.frame);
     el.run_app(&mut app).map_err(|e| e.to_string())?;
+    if let Some(p) = &app.opts.wav {
+        std::fs::write(p, wav_bytes(&app.recorded)).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
     if app.snes.sram_dirty() {
         if let Some(p) = &app.opts.save_path {
             write_save(p, app.snes.sram());
