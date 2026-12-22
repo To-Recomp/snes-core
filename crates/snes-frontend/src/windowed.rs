@@ -114,7 +114,8 @@ impl App {
             self.snes.clear_sram_dirty();
         }
         self.stat_frames += elapsed;
-        if self.opts.stats && self.stat_t.elapsed() >= Duration::from_secs(2) {
+        let stat_now = Instant::now();
+        if self.opts.stats && stat_now - self.stat_t >= Duration::from_secs(2) {
             let audio = self.audio.as_ref().map_or(String::new(), |a| {
                 let c = a.counters();
                 format!(
@@ -126,11 +127,13 @@ impl App {
             });
             eprintln!(
                 "{:.2} fps, longest frame interval {:.1} ms{audio}, frame {}",
-                self.stat_frames as f64 / self.stat_t.elapsed().as_secs_f64(),
+                self.stat_frames as f64 / (stat_now - self.stat_t).as_secs_f64(),
                 self.max_gap.as_secs_f64() * 1000.0,
                 self.frames
             );
-            self.stat_t = Instant::now();
+            // The interval ends where it was measured, not after the write above: a slow stderr (a redirected file on
+            // Windows takes about 20 ms) would otherwise drop its time from the next interval and not its catch-up frames.
+            self.stat_t = stat_now;
             self.stat_frames = 0;
             self.max_gap = Duration::ZERO;
         }
