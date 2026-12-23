@@ -17,6 +17,8 @@
 //!                        frames with the given registers, then restore the CPU: lets a cheat use the game's code (add a party member...)
 //! savestate FILE / loadstate FILE   save state file (scratch; also read by `snes-run --load-state`)
 //! watch N ADDR [LEN]     run N frames stepping instruction by instruction, report the PCs after which WRAM bytes changed
+//! regwatch N             run N frames stepping instruction by instruction, report each new MOSAIC/SETINI/BG mode value (frame, PC after
+//!                        which it appeared), i.e. writes by the CPU and by HDMA, also those undone before the frame ends
 //! readers N ADDR [LEN]   same, report the PCs of the instructions that read WRAM bytes in the range (first read per PC and byte)
 //! png FILE               screenshot                                                 wav FILE / wavstop   record audio
 //! seen                  distinct display setups seen at frame ends, with first frame
@@ -233,6 +235,30 @@ impl Sess {
                     o += &ev.join("");
                     self.buf.clear();
                     self.s.take_audio(&mut self.buf);
+                }
+                return Ok(o);
+            }
+            "regwatch" => {
+                need(1)?;
+                let n = a[0].parse::<u64>().map_err(|_| "bad N")?;
+                let mut seen = std::collections::BTreeMap::new();
+                let mut o = String::new();
+                for _ in 0..n {
+                    self.f += 1;
+                    self.s.set_pad(0, self.keys);
+                    let (f, mut last) = (self.f, None);
+                    self.s.run_frame_stepped(|c, b| {
+                        let now = (b.ppu.mosaic(), b.ppu.setini());
+                        if last != Some(now) {
+                            last = Some(now);
+                            seen.entry(now).or_insert((f, c.pbr, c.pc));
+                        }
+                    });
+                    self.buf.clear();
+                    self.s.take_audio(&mut self.buf);
+                }
+                for ((m, i), (f, b, pc)) in seen {
+                    o += &format!("mosaic={m:02x} setini={i:02x}: first in frame {f}, after {b:02x}:{pc:04x}\n");
                 }
                 return Ok(o);
             }
