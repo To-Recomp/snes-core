@@ -181,6 +181,157 @@ fn div_value(dividend: u16, divisor: u8, steps: u32) -> (u16, u16) {
 }
 
 impl SnesBus {
+    /// All machine state outside the CPU, for save states (see `snes-state`): work RAM, PPU, sound system, battery RAM,
+    /// timing and event queue, joypads, math unit, DMA/HDMA, frame buffer and audio not yet taken. The ROM and its
+    /// mapping stay as built; the WRAM read log (a debugging aid) is dropped.
+    pub fn state(&mut self, s: &mut dyn snes_state::Stream) {
+        let SnesBus {
+            cart,
+            wram,
+            wram_reads,
+            ppu,
+            spc,
+            fb,
+            audio,
+            clk,
+            total,
+            v,
+            line_len,
+            lines,
+            vstart,
+            odd_frame,
+            frame_done,
+            frames,
+            events,
+            n_events,
+            ev_idx,
+            next_event,
+            irq_clk,
+            irq_done,
+            mdr,
+            ppu_open,
+            nmitimen,
+            wrio,
+            htime,
+            vtime,
+            fast_rom,
+            rdnmi,
+            nmi_pending,
+            timeup,
+            vblank,
+            sram_dirty,
+            wmadd,
+            pads,
+            strobe,
+            shift,
+            joy_auto,
+            joy_latched,
+            joy_busy,
+            joy_end,
+            wrmpya,
+            wrdiv,
+            mul,
+            div,
+            rdmpy_from_div,
+            dma,
+            hdma_en,
+            hdma_active,
+            hdma_do,
+            spc_total,
+            spc_acc,
+        } = self;
+        *wram_reads = None;
+        cart.state(s);
+        s.bytes(wram);
+        ppu.state(s);
+        spc.state(s);
+        s.u32_vec(fb);
+        s.i16_vec(audio);
+        s.u32(clk);
+        s.u64(total);
+        s.u16(v);
+        s.u32(line_len);
+        s.u16(lines);
+        s.u16(vstart);
+        s.bool(odd_frame);
+        s.bool(frame_done);
+        s.u64(frames);
+        for (c, e) in events.iter_mut() {
+            s.u32(c);
+            let mut k = *e as u8;
+            s.u8(&mut k);
+            *e = match k {
+                0 => Ev::VblankStart,
+                1 => Ev::HdmaInit,
+                2 => Ev::JoyStart,
+                3 => Ev::Refresh,
+                _ => Ev::Hblank,
+            };
+        }
+        s.usize(n_events);
+        s.usize(ev_idx);
+        s.u32(next_event);
+        s.u32(irq_clk);
+        s.bool(irq_done);
+        s.u8(mdr);
+        s.u8(ppu_open);
+        s.u8(nmitimen);
+        s.u8(wrio);
+        s.u16(htime);
+        s.u16(vtime);
+        s.bool(fast_rom);
+        s.bool(rdnmi);
+        s.bool(nmi_pending);
+        s.bool(timeup);
+        s.bool(vblank);
+        s.bool(sram_dirty);
+        s.u32(wmadd);
+        s.u16s(pads);
+        s.bool(strobe);
+        s.u16s(shift);
+        s.u16s(joy_auto);
+        s.u16s(joy_latched);
+        s.bool(joy_busy);
+        s.u64(joy_end);
+        s.u8(wrmpya);
+        s.u16(wrdiv);
+        s.u64(&mut mul.0);
+        s.u8(&mut mul.1);
+        s.u8(&mut mul.2);
+        s.u64(&mut div.0);
+        s.u16(&mut div.1);
+        s.u8(&mut div.2);
+        s.bool(rdmpy_from_div);
+        for c in dma.iter_mut() {
+            let Chan {
+                dmap,
+                bbad,
+                a1t,
+                a1b,
+                das,
+                dasb,
+                a2a,
+                ntrl,
+                unused,
+            } = c;
+            s.u8(dmap);
+            s.u8(bbad);
+            s.u16(a1t);
+            s.u8(a1b);
+            s.u16(das);
+            s.u8(dasb);
+            s.u16(a2a);
+            s.u8(ntrl);
+            s.u8(unused);
+        }
+        s.u8(hdma_en);
+        for b in hdma_active.iter_mut().chain(hdma_do.iter_mut()) {
+            s.bool(b);
+        }
+        s.u64(spc_total);
+        s.u64(spc_acc);
+    }
+
     pub fn new(cart: Cartridge) -> SnesBus {
         let ntsc = cart.info.region == Region::Ntsc;
         let mut b = SnesBus {

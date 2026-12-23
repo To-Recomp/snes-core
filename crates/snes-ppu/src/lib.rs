@@ -90,6 +90,119 @@ pub struct Ppu {
 }
 
 impl Ppu {
+    /// VRAM, CGRAM, OAM and every register and latch, for save states (see `snes-state`).
+    pub fn state(&mut self, s: &mut dyn snes_state::Stream) {
+        let Ppu {
+            vram,
+            cgram,
+            oam,
+            inidisp,
+            obsel,
+            oam_reload,
+            oam_addr,
+            oam_latch,
+            oam_rotate,
+            bgmode,
+            mosaic,
+            bgsc,
+            bgnba,
+            hofs,
+            vofs,
+            bgofs_latch,
+            bghofs_latch,
+            vmain,
+            vmadd,
+            vram_buf,
+            m7sel,
+            m7a,
+            m7b,
+            m7c,
+            m7d,
+            m7x,
+            m7y,
+            m7hofs,
+            m7vofs,
+            m7_latch,
+            cgadd,
+            cg_latch,
+            cg_wr_hi,
+            cg_rd_hi,
+            w12sel,
+            w34sel,
+            wobjsel,
+            wh,
+            wbglog,
+            wobjlog,
+            tm,
+            ts,
+            tmw,
+            tsw,
+            cgwsel,
+            cgadsub,
+            fixed,
+            setini,
+            ppu1_bus,
+            ppu2_bus,
+            hcount,
+            vcount,
+            latched,
+            h_rd_hi,
+            v_rd_hi,
+            range_over,
+            time_over,
+            field,
+            vblank,
+        } = self;
+        s.u16s(vram);
+        s.u16s(cgram);
+        s.bytes(oam);
+        for v in [inidisp, obsel] {
+            s.u8(v);
+        }
+        s.u16(oam_reload);
+        s.u16(oam_addr);
+        s.u8(oam_latch);
+        s.bool(oam_rotate);
+        s.u8(bgmode);
+        s.u8(mosaic);
+        s.bytes(bgsc);
+        s.bytes(bgnba);
+        s.u16s(hofs);
+        s.u16s(vofs);
+        s.u8(bgofs_latch);
+        s.u8(bghofs_latch);
+        s.u8(vmain);
+        s.u16(vmadd);
+        s.u16(vram_buf);
+        s.u8(m7sel);
+        for v in [m7a, m7b, m7c, m7d, m7x, m7y, m7hofs, m7vofs] {
+            s.u16(v);
+        }
+        s.u8(m7_latch);
+        s.u8(cgadd);
+        s.u8(cg_latch);
+        s.bool(cg_wr_hi);
+        s.bool(cg_rd_hi);
+        for v in [w12sel, w34sel, wobjsel] {
+            s.u8(v);
+        }
+        s.bytes(wh);
+        for v in [wbglog, wobjlog, tm, ts, tmw, tsw, cgwsel, cgadsub] {
+            s.u8(v);
+        }
+        s.bytes(fixed);
+        s.u8(setini);
+        s.u8(ppu1_bus);
+        s.u8(ppu2_bus);
+        s.u16(hcount);
+        s.u16(vcount);
+        for v in [
+            latched, h_rd_hi, v_rd_hi, range_over, time_over, field, vblank,
+        ] {
+            s.bool(v);
+        }
+    }
+
     pub fn new() -> Self {
         Ppu {
             vram: vec![0; VRAM_WORDS],

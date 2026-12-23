@@ -201,3 +201,81 @@ fn coverage_lists_executed_starts_in_first_seen_order_and_counts_lifted_code() {
         "{found:?}"
     );
 }
+
+/// Run `frames` frames collecting the audio.
+fn run_audio(s: &mut Snes, frames: usize, from: usize) -> Vec<i16> {
+    let mut audio = Vec::new();
+    for f in from..from + frames {
+        s.set_pad(0, if f % 3 == 0 { 0x8000 } else { 0 });
+        s.run_frame();
+        s.take_audio(&mut audio);
+    }
+    audio
+}
+
+/// Save after N frames, run M more, restore, run M again: the same machine and the same audio, interpreted, lifted
+/// and lifted with the shadow check; and a state taken on one kind of machine continues identically on the others.
+#[test]
+fn save_state_round_trips_interpreted_lifted_and_across() {
+    let (n, m) = (17, 23);
+    let kinds: [(&str, bool, Option<u64>); 3] = [
+        ("interpreted", false, None),
+        ("lifted", true, None),
+        ("lifted+verify", true, Some(3)),
+    ];
+    let mut reference: Option<Snes> = None;
+    let mut ref_audio = Vec::new();
+    let mut ref_state = Vec::new();
+    for (name, lifted, verify) in kinds {
+        let mut s = machine(lifted, verify);
+        run_audio(&mut s, n, 0);
+        let state = s.save_state();
+        let audio = run_audio(&mut s, m, n);
+        let end = s.save_state();
+        s.load_state(&state).unwrap();
+        assert_eq!(
+            s.save_state(),
+            state,
+            "{name}: restoring reproduces the saved bytes"
+        );
+        let again = run_audio(&mut s, m, n);
+        assert_eq!(audio, again, "{name}: audio after the restore");
+        assert_eq!(s.save_state(), end, "{name}: state after the restore");
+        if let Some(v) = s.verify_report() {
+            assert!(v.ok(), "{name}: {:?}", v.failures);
+        }
+        match &reference {
+            None => {
+                ref_audio = audio;
+                ref_state = state;
+                reference = Some(s);
+            }
+            Some(r) => {
+                same(r, &s, name);
+                assert_eq!(ref_audio, audio, "{name}: audio");
+                assert_eq!(ref_state, state, "{name}: state bytes at the save point");
+            }
+        }
+    }
+    // Interpreted state into a lifted machine and back.
+    let mut lifted = machine(true, Some(1));
+    lifted.load_state(&ref_state).unwrap();
+    let audio = run_audio(&mut lifted, m, n);
+    assert_eq!(audio, ref_audio, "interpreted state continued lifted");
+    same(reference.as_ref().unwrap(), &lifted, "cross");
+    assert!(lifted.verify_report().unwrap().ok());
+}
+
+#[test]
+fn bad_save_states_are_refused_and_leave_the_machine_alone() {
+    let mut s = machine(false, None);
+    run_audio(&mut s, 5, 0);
+    let good = s.save_state();
+    let before = s.save_state();
+    assert!(s.load_state(b"nope").is_err());
+    assert!(s.load_state(&good[..good.len() - 1]).is_err());
+    let mut flipped = good.clone();
+    flipped[14] ^= 1; // ROM fingerprint
+    assert!(s.load_state(&flipped).unwrap_err().contains("another ROM"));
+    assert_eq!(s.save_state(), before);
+}

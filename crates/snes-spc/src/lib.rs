@@ -158,6 +158,64 @@ pub struct Spc {
 }
 
 impl Spc {
+    /// The sound CPU, DSP, RAM, timers, ports and the time-stamped port writes in flight, for save states
+    /// (see `snes-state`). The boot ROM is constant and not part of it.
+    pub fn state(&mut self, s: &mut dyn snes_state::Stream) {
+        let Spc { cpu, core, budget } = self;
+        cpu.state(s);
+        let Core {
+            ram,
+            dsp,
+            ctl,
+            test,
+            dsp_addr,
+            ports_in,
+            ports_out,
+            timers,
+            dsp_cycles,
+            cyc,
+            acc_cycle,
+            pending,
+            audio,
+        } = core;
+        s.bytes(&mut ram[..]);
+        dsp.state(s);
+        s.u8(ctl);
+        s.u8(test);
+        s.u8(dsp_addr);
+        s.bytes(ports_in);
+        s.bytes(ports_out);
+        for t in timers.iter_mut() {
+            let Timer {
+                enabled,
+                div,
+                stage2,
+                target,
+                out,
+            } = t;
+            s.bool(enabled);
+            s.u32(div);
+            s.u8(stage2);
+            s.u8(target);
+            s.u8(out);
+        }
+        s.u32(dsp_cycles);
+        s.u64(cyc);
+        s.u8(acc_cycle);
+        let mut n = pending.len();
+        s.count(&mut n, 10);
+        pending.resize(n, (0, 0, 0));
+        for (due, port, v) in pending.iter_mut() {
+            s.u64(due);
+            s.u8(port);
+            s.u8(v);
+        }
+        s.i16_vec(audio);
+        let mut b = *budget as u64;
+        s.u64(&mut b);
+        *budget = b as i64;
+    }
+
     /// Power-on with the (own, clean-room) boot ROM mapped at $FFC0.
     pub fn new() -> Self {
         let mut s = Spc {

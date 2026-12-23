@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/snes-cpu", "crates/snes-spc", "crates/snes-ppu", "crates/snes", "crates/snes-frontend", "crates/snes-lift"]
+members = ["crates/snes-state", "crates/snes-cpu", "crates/snes-spc", "crates/snes-ppu", "crates/snes", "crates/snes-frontend", "crates/snes-lift"]
 
 [workspace.package]
 edition = "2021"

@@ -148,6 +148,43 @@ enum Int {
 type Rmw = fn(u8, u16, bool) -> (u16, u8);
 
 impl Cpu {
+    /// Every register, for save states (see `snes-state`). The lifted-execution operand cursor is scratch set at the
+    /// start of each instruction and is not part of the state.
+    pub fn state(&mut self, s: &mut dyn snes_state::Stream) {
+        let Cpu {
+            pc,
+            s: sp,
+            p,
+            a,
+            x,
+            y,
+            dbr,
+            d,
+            pbr,
+            e,
+            stopped,
+            waiting,
+            irq_inhibit,
+            ops: _,
+            opi: _,
+        } = self;
+        s.u16(pc);
+        s.u16(sp);
+        s.u8(p);
+        s.u16(a);
+        s.u16(x);
+        s.u16(y);
+        s.u8(dbr);
+        s.u16(d);
+        s.u8(pbr);
+        s.bool(e);
+        s.bool(stopped);
+        s.bool(waiting);
+        s.bool(irq_inhibit);
+    }
+}
+
+impl Cpu {
     pub fn new() -> Self {
         Self::default()
     }

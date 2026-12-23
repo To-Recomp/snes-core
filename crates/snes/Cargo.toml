@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+snes-state = { path = "../snes-state" }
 snes-cpu = { path = "../snes-cpu" }
 snes-spc = { path = "../snes-spc" }
 snes-ppu = { path = "../snes-ppu" }

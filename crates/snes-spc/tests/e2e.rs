@@ -268,3 +268,61 @@ fn port_write_not_visible_before_instruction_completes() {
     spc.run(10);
     assert_eq!(spc.cpu_read(0), 0x80);
 }
+
+/// Save in the middle of a note (voice mid-BRR-block, envelope running, a timer ticking, a host port write in flight),
+/// restore into a fresh sound system: it continues sample for sample like the original.
+#[test]
+fn state_round_trips_mid_note() {
+    let mut spc = Spc::new();
+    let mut prog = Vec::new();
+    for (r, v) in [
+        (0x6C, 0x20u8),
+        (0x0C, 0x7F),
+        (0x1C, 0x7F),
+        (0x5D, 0x03),
+        (0x04, 0x00),
+        (0x00, 0x60),
+        (0x01, 0x30),
+        (0x02, 0x00),
+        (0x03, 0x0F),
+        (0x05, 0xFF), // ADSR on
+        (0x06, 0xE0),
+        (0x4C, 0x01),
+    ] {
+        dsp_set(&mut prog, r, v);
+    }
+    prog.extend_from_slice(&[0x8F, 0x10, 0xFA]); // MOV $FA,#$10 (timer 0 target)
+    prog.extend_from_slice(&[0x8F, 0x01, 0xF1]); // MOV $F1,#$01 (timer 0 on)
+    prog.extend_from_slice(&[0x2F, 0xFE]);
+    upload(
+        &mut spc,
+        &[
+            (0x0200, &prog),
+            (0x0300, &[0x00, 0x04, 0x00, 0x04]),
+            (0x0400, &brr_square()),
+        ],
+        0x0200,
+    );
+    spc.run(32 * 900);
+    spc.cpu_write_in(1, 0x5A, 3000);
+    let mut sink = Vec::new();
+    spc.take_audio(&mut sink);
+
+    let mut w = snes_state::Writer::default();
+    spc.state(&mut w);
+    let mut copy = Spc::new();
+    let mut r = snes_state::Reader::new(&w.buf);
+    copy.state(&mut r);
+    r.finish().unwrap();
+
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    spc.run(32 * 2000);
+    copy.run(32 * 2000);
+    spc.take_audio(&mut a);
+    copy.take_audio(&mut b);
+    assert!(a.len() > 3000);
+    assert!(a.iter().any(|&s| s != 0), "the note sounds");
+    assert_eq!(a, b, "audio diverged after the restore");
+    assert!(spc.ram()[..] == copy.ram()[..]);
+    assert_eq!(spc.cpu_read(1), copy.cpu_read(1));
+}

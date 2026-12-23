@@ -1056,3 +1056,77 @@ fn empty_layers_and_empty_tiles_are_transparent() {
     let l = render_line(&mut p, 1);
     assert!(l.iter().all(|&c| c == rgb(1, 2, 3)), "backdrop only");
 }
+
+fn lcg(s: &mut u32) -> u32 {
+    *s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+    *s >> 8
+}
+
+/// Random writes to $2101-$2133 (video, background, window, color-math and VRAM/CGRAM/OAM port registers) and reads
+/// of the counter latches.
+fn churn(p: &mut Ppu, seed: &mut u32, n: usize) {
+    for _ in 0..n {
+        let r = lcg(seed);
+        p.write(0x01 + (r >> 3) as u8 % 51, (r >> 11) as u8);
+        if r & 7 == 0 {
+            p.read(0x37 + (r >> 14) as u8 % 6, 0);
+        }
+    }
+}
+
+/// A random register/VRAM/OAM/CGRAM history, saved and restored into a fresh PPU, gives an equal PPU that keeps
+/// behaving like the original: same state after more writes, same rendered lines.
+#[test]
+fn state_round_trips_through_bytes() {
+    let mut seed = 99u32;
+    let mut a = new();
+    churn(&mut a, &mut seed, 6000);
+    a.write(0x15, 0x80);
+    a.write(0x16, 0);
+    a.write(0x17, 0);
+    for _ in 0..0x8000 {
+        let r = lcg(&mut seed);
+        a.write(0x18, r as u8);
+        a.write(0x19, (r >> 8) as u8);
+    }
+    for i in 0..=255u8 {
+        set_cg(&mut a, i, lcg(&mut seed) as u16 & 0x7FFF);
+    }
+    a.write(0x00, 0x0F);
+    a.write(0x2C, 0x1F);
+    let mut w = snes_state::Writer::default();
+    a.state(&mut w);
+    let mut b = Ppu::new();
+    let mut r = snes_state::Reader::new(&w.buf);
+    b.state(&mut r);
+    r.finish().unwrap();
+    assert!(a == b, "PPU differs after a state round trip");
+
+    let mut seed2 = seed;
+    churn(&mut a, &mut seed, 500);
+    churn(&mut b, &mut seed2, 500);
+    assert!(a == b, "PPU diverged after the restore");
+    for p in [&mut a, &mut b] {
+        p.write(0x2C, 0x17);
+        p.write(0x2D, 0x00);
+        p.write(0x00, 0x0F);
+        p.write(0x2E, 0);
+        p.write(0x2F, 0);
+    }
+    let (mut fa, mut fb) = (vec![0u32; WIDTH * HEIGHT], vec![0u32; WIDTH * HEIGHT]);
+    for y in 1..224 {
+        a.render_scanline(y, &mut fa);
+        b.render_scanline(y, &mut fb);
+    }
+    assert!(fa == fb, "rendering diverged after the restore");
+    assert!(fa.iter().any(|&p| p != fa[0]), "the scene is not blank");
+
+    // Truncated or padded input is rejected.
+    let mut r = snes_state::Reader::new(&w.buf[..w.buf.len() - 1]);
+    Ppu::new().state(&mut r);
+    assert!(r.finish().is_err());
+    let padded = [&w.buf[..], &[0u8]].concat();
+    let mut r = snes_state::Reader::new(&padded);
+    Ppu::new().state(&mut r);
+    assert!(r.finish().is_err());
+}

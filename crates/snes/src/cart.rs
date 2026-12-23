@@ -228,6 +228,25 @@ impl Cartridge {
         self.sram[..n].copy_from_slice(&data[..n]);
     }
 
+    /// Battery RAM, for save states (ROM, mapping and header are fixed by the cartridge itself).
+    pub fn state(&mut self, s: &mut dyn snes_state::Stream) {
+        let Cartridge {
+            info: _,
+            rom: _,
+            sram,
+            sram_mask: _,
+            pages: _,
+        } = self;
+        s.bytes(sram);
+    }
+
+    /// FNV-1a of the ROM image: ties a save state to the cartridge it was taken on.
+    pub fn rom_fingerprint(&self) -> u64 {
+        self.rom.iter().fold(0xcbf29ce484222325u64, |h, &b| {
+            (h ^ b as u64).wrapping_mul(0x100000001b3)
+        })
+    }
+
     pub fn sram(&self) -> &[u8] {
         &self.sram
     }
