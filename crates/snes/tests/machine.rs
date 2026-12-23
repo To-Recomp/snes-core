@@ -86,6 +86,35 @@ fn reset_keeps_wram_and_restarts_cpu() {
     assert_eq!(s.peek_wram(0x10), 2);
 }
 
+/// The RESET button restarts the sound CPU too: a game that boots after a reset waits for the boot ROM's $AA/$BB
+/// signature, which the sound CPU only shows again if it was reset (it sat in an uploaded driver before).
+#[test]
+fn reset_restarts_the_sound_cpu_in_its_boot_rom() {
+    let mut s = Snes::new(rom(), None).unwrap();
+    s.run_frame();
+    let spc = &mut s.bus.spc;
+    assert_eq!((spc.cpu_read(0), spc.cpu_read(1)), (0xAA, 0xBB));
+    // start an upload of one byte to $0500 and jump to $0200: the boot ROM acknowledges, then runs RAM
+    for (port, v) in [(2, 0x00), (3, 0x05), (1, 1), (0, 0xCC)] {
+        spc.cpu_write(port, v);
+    }
+    s.run_frame();
+    for (port, v) in [(1, 0x42), (0, 0)] {
+        s.bus.spc.cpu_write(port, v);
+    }
+    s.run_frame();
+    for (port, v) in [(2, 0x00), (3, 0x02), (1, 0), (0, 0x02)] {
+        s.bus.spc.cpu_write(port, v);
+    }
+    s.run_frame();
+    s.run_frame();
+    assert_ne!(s.bus.spc.cpu_read(0), 0xAA, "driver running");
+    s.reset();
+    s.run_frame();
+    assert_eq!((s.bus.spc.cpu_read(0), s.bus.spc.cpu_read(1)), (0xAA, 0xBB));
+    assert_eq!(s.bus.spc.ram()[0x500], 0x42, "RAM kept");
+}
+
 #[test]
 fn frame_rate_is_ntsc() {
     let s = Snes::new(rom(), None).unwrap();

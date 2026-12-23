@@ -57,6 +57,8 @@ impl Snes {
 
     /// Soft reset: I/O state and CPU back to power-on; ROM, SRAM and WRAM are kept.
     pub fn reset(&mut self) {
+        self.bus.sync_spc();
+        self.bus.spc.reset();
         self.bus.reset_io();
         self.cpu.reset(&mut self.bus);
         if let Some(d) = self.lift.as_mut() {

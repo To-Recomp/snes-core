@@ -241,6 +241,24 @@ impl Spc {
         s
     }
 
+    /// The console's RESET line: the sound CPU restarts in the boot ROM (control register back to its power-on
+    /// value, timers stopped, ports cleared, port writes in flight dropped) and the DSP goes into soft reset
+    /// (FLG = $E0: voices off, muted, echo writes off). RAM and the other DSP registers keep their contents.
+    pub fn reset(&mut self) {
+        let c = &mut self.core;
+        c.ctl = 0x80;
+        c.test = 0;
+        c.dsp_addr = 0;
+        c.ports_in = [0; 4];
+        c.ports_out = [0; 4];
+        c.timers = [Timer::default(); 3];
+        c.pending.clear();
+        c.dsp.write(dsp::FLG as u8, 0xE0);
+        self.cpu = Cpu::new();
+        self.cpu.pc = 0xFFC0;
+        self.budget = 0;
+    }
+
     /// Test helper: power-on with `ram` preloaded (the boot ROM stays mapped).
     pub fn new_with_ram(ram: &[u8]) -> Self {
         let mut s = Self::new();
