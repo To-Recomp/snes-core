@@ -1130,3 +1130,45 @@ fn state_round_trips_through_bytes() {
     Ppu::new().state(&mut r);
     assert!(r.finish().is_err());
 }
+
+/// The eight OBSEL size pairs (small, large) in pixels, from the hardware documentation.
+#[test]
+fn sprite_size_pairs_follow_obsel() {
+    const PAIRS: [((usize, usize), (usize, usize)); 8] = [
+        ((8, 8), (16, 16)),
+        ((8, 8), (32, 32)),
+        ((8, 8), (64, 64)),
+        ((16, 16), (32, 32)),
+        ((16, 16), (64, 64)),
+        ((32, 32), (64, 64)),
+        ((16, 32), (32, 64)),
+        ((16, 32), (32, 32)),
+    ];
+    for (sel, (small, large)) in PAIRS.iter().enumerate() {
+        for (is_large, (w, h)) in [(false, *small), (true, *large)] {
+            let mut p = new();
+            p.write(0x2C, 0x10);
+            p.write(0x01, (sel as u8) << 5);
+            set_cg(&mut p, 129, c15(31, 0, 0));
+            for r in 0..8u16 {
+                for c in 0..8u16 {
+                    put_tile4(&mut p, 0, r * 16 + c, solid(1));
+                }
+            }
+            hide_sprites(&mut p);
+            obj(&mut p, 0, 0, 0, 0, 0, is_large);
+            let last = render_line(&mut p, h as u16);
+            assert_eq!(
+                last[w - 1],
+                rgb(31, 0, 0),
+                "size {sel} large={is_large}: last pixel of the last row"
+            );
+            assert_eq!(last[w], 0, "size {sel} large={is_large}: width is {w}");
+            assert_eq!(
+                render_line(&mut p, h as u16 + 1)[0],
+                0,
+                "size {sel} large={is_large}: height is {h}"
+            );
+        }
+    }
+}
