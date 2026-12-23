@@ -93,9 +93,86 @@ impl Snes {
         }
     }
 
-    /// Interpreter-only frame that calls `hook(cpu, bus)` after every instruction: for watching which code writes a
-    /// memory location (debugging aid, same timing as [`Snes::run_frame`] on the interpreter).
-    pub fn run_frame_stepped(&mut self, mut hook: impl FnMut(&Cpu, &SnesBus)) {
+    /// Execute one instruction on the interpreter (same time accounting as [`Snes::run_frame`]); debugging aid.
+    pub fn step_instruction(&mut self) {
+        let t = self.bus.total;
+        self.cpu.step(&mut self.bus);
+        if self.bus.total == t {
+            self.bus.idle();
+        }
+    }
+
+    /// Interpreter-only: run the game's own subroutine at `target` (`JSL`/`RTL` convention: the routine ends with `RTL`)
+    /// between instructions, with the registers `regs` sets on top of the current ones, then restore the CPU. Interrupts
+    /// that come due run as usual. Returns the number of instructions executed and the registers at the `RTL`.
+    /// For cheats that use the game's code (adding a party member, loading a map) instead of re-implementing it.
+    pub fn call_long(
+        &mut self,
+        target: u32,
+        regs: impl FnOnce(&mut Cpu),
+        max_instructions: u64,
+    ) -> Result<(u64, Cpu), String> {
+        assert!(
+            self.lift.is_none(),
+            "call_long needs an interpreter-only machine"
+        );
+        if self.cpu.e {
+            return Err("call_long: emulation mode".into());
+        }
+        const SENTINEL: (u8, u16) = (0xFF, 0xFFE0); // never executed: the routine returns here (RTL adds one to the pulled PC)
+        let saved = self.cpu.clone();
+        regs(&mut self.cpu);
+        let ret = SENTINEL.1.wrapping_sub(1);
+        let mut sp = self.cpu.s;
+        for b in [SENTINEL.0, (ret >> 8) as u8, ret as u8] {
+            self.bus.wram[sp as usize & 0x1FFFF] = b;
+            sp = sp.wrapping_sub(1);
+        }
+        self.cpu.s = sp;
+        self.cpu.pbr = (target >> 16) as u8;
+        self.cpu.pc = target as u16;
+        self.cpu.waiting = false;
+        let mut n = 0;
+        while (self.cpu.pbr, self.cpu.pc) != SENTINEL {
+            if n == max_instructions {
+                let at = (self.cpu.pbr, self.cpu.pc);
+                self.cpu = saved;
+                return Err(format!(
+                    "call_long: no return after {n} instructions, at {:02x}:{:04x}",
+                    at.0, at.1
+                ));
+            }
+            self.step_instruction();
+            n += 1;
+        }
+        let end = std::mem::replace(&mut self.cpu, saved);
+        Ok((n, end))
+    }
+
+    /// Interpreter-only: run until the frame ends or `stop(cpu)` is true before an instruction executes; true if it stopped
+    /// early (the machine is then mid-frame: the next `run_frame` goes on from there). For poking state at an exact point.
+    pub fn run_frame_until(&mut self, mut stop: impl FnMut(&Cpu) -> bool) -> bool {
+        assert!(
+            self.lift.is_none(),
+            "run_frame_until needs an interpreter-only machine"
+        );
+        self.bus.frame_done = false;
+        while !self.bus.frame_done {
+            if stop(&self.cpu) {
+                return true;
+            }
+            self.step_instruction();
+        }
+        self.bus.sync_spc();
+        let mut out = std::mem::take(&mut self.bus.audio);
+        self.bus.spc.take_audio(&mut out);
+        self.bus.audio = out;
+        false
+    }
+
+    /// Interpreter-only frame that calls `hook(cpu, bus)` after every instruction: for watching which code writes (or,
+    /// with [`Snes::enable_wram_read_log`] and clearing the flags in the hook, reads) a memory location (debugging aid, same timing as [`Snes::run_frame`] on the interpreter).
+    pub fn run_frame_stepped(&mut self, mut hook: impl FnMut(&Cpu, &mut SnesBus)) {
         assert!(
             self.lift.is_none(),
             "run_frame_stepped needs an interpreter-only machine"
@@ -107,7 +184,7 @@ impl Snes {
             if self.bus.total == t {
                 self.bus.idle();
             }
-            hook(&self.cpu, &self.bus);
+            hook(&self.cpu, &mut self.bus);
         }
         self.bus.sync_spc();
         let mut out = std::mem::take(&mut self.bus.audio);
