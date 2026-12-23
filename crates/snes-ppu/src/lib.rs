@@ -568,6 +568,16 @@ impl Ppu {
     }
 
     /// 224 or 239 visible lines (SETINI bit 2).
+    /// MOSAIC ($2106) as last written (debugging aid).
+    pub fn mosaic(&self) -> u8 {
+        self.mosaic
+    }
+
+    /// SETINI ($2133) as last written (debugging aid).
+    pub fn setini(&self) -> u8 {
+        self.setini
+    }
+
     /// One-line summary of the display registers (debugging aid): mode, layers, windows, color math, hi-res/interlace bits.
     pub fn debug_regs(&self) -> String {
         format!(
