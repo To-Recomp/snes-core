@@ -18,6 +18,7 @@
 //! ppu                    display register summary                                   hash   frame/audio hashes so far
 //! load FILE FRAME        run the script FILE up to FRAME     oam   visible sprites
 //! replay FILE            write script and poke list                                 sram FILE   write battery RAM
+//! reset                  soft reset (RESET button): ROM, SRAM and WRAM kept
 //! release               give up the lock now
 //! quit
 use snes::key;
@@ -147,6 +148,7 @@ impl Sess {
                     self.frames(n);
                 }
             }
+            "reset" => self.s.reset(),
             "poke" => {
                 need(2)?;
                 let base = addr(a[0])?;

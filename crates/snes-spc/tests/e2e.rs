@@ -101,6 +101,28 @@ fn ipl_signature_and_upload_land_in_ram() {
 }
 
 #[test]
+fn reset_restarts_the_boot_rom_and_keeps_ram() {
+    let mut spc = Spc::new();
+    spc.run(2000);
+    upload(&mut spc, &[(0x0500, &[9, 8, 7])], 0x0200);
+    spc.run(5000);
+    assert_ne!((spc.cpu_read(0), spc.cpu_read(1)), (0xAA, 0xBB));
+    spc.reset();
+    assert_eq!((spc.cpu_read(0), spc.cpu_read(1)), (0, 0), "ports cleared");
+    spc.run(2000);
+    assert_eq!(
+        (spc.cpu_read(0), spc.cpu_read(1)),
+        (0xAA, 0xBB),
+        "signature again"
+    );
+    assert_eq!(&spc.ram()[0x500..0x503], &[9, 8, 7], "RAM kept");
+    assert_eq!(spc.dsp().regs[snes_spc::dsp::FLG], 0xE0);
+    // the boot ROM takes a new upload
+    upload(&mut spc, &[(0x0600, &[1, 2])], 0x0200);
+    assert_eq!(&spc.ram()[0x600..0x602], &[1, 2]);
+}
+
+#[test]
 fn looping_sample_is_periodic_and_balanced() {
     // pitch $0800 = half rate: the 16-sample loop lasts 32 output samples
     let out = play(0x0800, 0x60, 0x30, 600);
