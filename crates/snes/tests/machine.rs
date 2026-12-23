@@ -132,3 +132,86 @@ fn runs_are_deterministic() {
     };
     assert_eq!(run(), run());
 }
+
+#[test]
+fn call_long_runs_a_routine_and_restores_the_cpu() {
+    let mut r = rom();
+    // $00:8200: STA $7E:0020 ; INX ; RTL  (A and X come from the caller of `call_long`)
+    r[0x200..0x200 + 7].copy_from_slice(&[0xE2, 0x20, 0x8F, 0x20, 0x00, 0x7E, 0x6B]);
+    let mut s = Snes::new(r, None).unwrap();
+    s.run_frame();
+    let before = s.cpu_state().clone();
+    let (n, end) = s
+        .call_long(0x00_8200, |c| c.a = 0x5A, 1000)
+        .expect("returns");
+    assert_eq!(n, 3, "SEP, STA long, RTL");
+    assert_eq!(s.peek_wram(0x20), 0x5A);
+    assert_eq!(end.a & 0xFF, 0x5A);
+    assert_eq!(
+        s.cpu_state(),
+        &before,
+        "registers, stack pointer and PC are back where they were"
+    );
+    s.run_frame();
+    assert_eq!(s.peek_wram(0x10), 2, "the game goes on, one more NMI");
+}
+
+#[test]
+fn call_long_gives_up_on_a_routine_that_never_returns() {
+    let mut r = rom();
+    r[0x200..0x202].copy_from_slice(&[0x80, 0xFE]); // BRA *
+    let mut s = Snes::new(r, None).unwrap();
+    s.run_frame();
+    let before = s.cpu_state().clone();
+    let e = s.call_long(0x00_8200, |_| {}, 500).unwrap_err();
+    assert!(e.contains("00:8200"), "{e}");
+    assert_eq!(s.cpu_state(), &before);
+}
+
+#[test]
+fn run_frame_until_stops_before_the_instruction_and_run_frame_goes_on() {
+    let mut s = Snes::new(rom(), None).unwrap();
+    s.run_frame();
+    // the NMI handler's second instruction: LDA $4218
+    assert!(s.run_frame_until(|c| c.pbr == 0 && c.pc == 0x8102));
+    assert_eq!(s.peek_wram(0x10), 2, "INC $10 ran, the LDA has not");
+    assert_eq!(s.cpu_state().pc, 0x8102);
+    s.set_pad(0, key::A);
+    s.run_frame();
+    assert_eq!(
+        s.peek_wram(0x10),
+        2,
+        "the interrupted handler finished, no second NMI yet"
+    );
+    assert_eq!(
+        s.peek_wram(0x12),
+        0,
+        "it read the pad as the hardware latched it before the stop"
+    );
+    assert!(!s.run_frame_until(|_| false), "no stop: a whole frame");
+    assert_eq!(s.peek_wram(0x10), 3);
+    assert_eq!(
+        s.peek_wram(0x11),
+        0x80,
+        "the next frame's auto-read sees the new keys"
+    );
+}
+
+#[test]
+fn wram_read_log_can_be_cleared_per_instruction_in_the_stepped_hook() {
+    let mut s = Snes::new(rom(), None).unwrap();
+    s.run_frame();
+    s.enable_wram_read_log();
+    let mut readers = Vec::new();
+    let mut prev = (s.cpu_state().pbr, s.cpu_state().pc);
+    s.run_frame_stepped(|c, b| {
+        if let Some(log) = b.wram_reads.as_deref_mut() {
+            if std::mem::take(&mut log[0x10]) {
+                readers.push(prev);
+            }
+        }
+        prev = (c.pbr, c.pc);
+    });
+    // the NMI handler's `INC $10` is the only reader of $7E:0010 (a read-modify-write)
+    assert_eq!(readers, vec![(0, 0x8100)]);
+}
