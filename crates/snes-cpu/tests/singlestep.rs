@@ -107,12 +107,19 @@ fn run_case(bus: &mut TestBus, t: &J) -> Result<(), String> {
         let a = r.arr()[0].num() as usize;
         let v = r.arr()[1].num() as u8;
         if bus.mem[a] != v {
-            errs.push(format!("ram[{a:06x}]: got {:#x} expected {v:#x}", bus.mem[a]));
+            errs.push(format!(
+                "ram[{a:06x}]: got {:#x} expected {v:#x}",
+                bus.mem[a]
+            ));
         }
     }
     let exp = t.get("cycles").arr();
     if exp.len() != bus.log.len() {
-        errs.push(format!("cycle count: got {} expected {}", bus.log.len(), exp.len()));
+        errs.push(format!(
+            "cycle count: got {} expected {}",
+            bus.log.len(),
+            exp.len()
+        ));
     } else {
         for (i, (e, g)) in exp.iter().zip(&bus.log).enumerate() {
             let e = e.arr();
@@ -127,13 +134,19 @@ fn run_case(bus: &mut TestBus, t: &J) -> Result<(), String> {
                     _ => None,
                 };
                 match g {
-                    Cyc::Read(a, v) => flags[3] == b'r' && *a == addr && val.is_none_or(|x| x == *v),
+                    Cyc::Read(a, v) => {
+                        flags[3] == b'r' && *a == addr && val.is_none_or(|x| x == *v)
+                    }
                     Cyc::Write(a, v) => flags[3] == b'w' && *a == addr && val == Some(*v),
                     Cyc::Idle => false,
                 }
             };
             if !ok {
-                errs.push(format!("cycle {i}: got {g:?} expected {:?} {}", e[0], e[2].str()));
+                errs.push(format!(
+                    "cycle {i}: got {g:?} expected {:?} {}",
+                    e[0],
+                    e[2].str()
+                ));
                 break;
             }
         }
@@ -165,11 +178,17 @@ fn singlestep_65816() {
         eprintln!("SKIPPED: {} not found; clone https://github.com/SingleStepTests/65816 into /var/tmp/snes-tests/", dir.display());
         return;
     };
-    let mut files: Vec<PathBuf> =
-        rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    let mut files: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
     files.sort();
     assert!(!files.is_empty(), "no .json files in {}", dir.display());
-    let mut bus = TestBus { mem: vec![0; 1 << 24], log: Vec::new() };
+    let mut bus = TestBus {
+        mem: vec![0; 1 << 24],
+        log: Vec::new(),
+    };
     let (mut total, mut failed, mut failed_files) = (0usize, 0usize, 0usize);
     for f in &files {
         let data = std::fs::read(f).unwrap();
@@ -179,7 +198,11 @@ fn singlestep_65816() {
             n += 1;
             if let Err(e) = run_case(&mut bus, t) {
                 if bad < 2 {
-                    eprintln!("FAIL {} {}: {e}", f.file_name().unwrap().to_string_lossy(), t.get("name").str());
+                    eprintln!(
+                        "FAIL {} {}: {e}",
+                        f.file_name().unwrap().to_string_lossy(),
+                        t.get("name").str()
+                    );
                 }
                 bad += 1;
             }
@@ -188,9 +211,15 @@ fn singlestep_65816() {
         failed += bad;
         if bad > 0 {
             failed_files += 1;
-            eprintln!("  {}: {bad}/{n} failed", f.file_name().unwrap().to_string_lossy());
+            eprintln!(
+                "  {}: {bad}/{n} failed",
+                f.file_name().unwrap().to_string_lossy()
+            );
         }
     }
-    eprintln!("65816 singlestep: {} files, {total} cases, {failed} failed in {failed_files} files", files.len());
+    eprintln!(
+        "65816 singlestep: {} files, {total} cases, {failed} failed in {failed_files} files",
+        files.len()
+    );
     assert_eq!(failed, 0, "{failed} of {total} cases failed");
 }

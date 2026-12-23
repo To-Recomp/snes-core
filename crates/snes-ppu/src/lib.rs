@@ -261,12 +261,18 @@ impl Ppu {
                 v
             }
             0x3E => {
-                let v = (self.time_over as u8) << 7 | (self.range_over as u8) << 6 | (self.ppu1_bus & 0x10) | 0x01;
+                let v = (self.time_over as u8) << 7
+                    | (self.range_over as u8) << 6
+                    | (self.ppu1_bus & 0x10)
+                    | 0x01;
                 self.ppu1_bus = v;
                 v
             }
             0x3F => {
-                let v = (self.field as u8) << 7 | (self.latched as u8) << 6 | (self.ppu2_bus & 0x20) | 0x03;
+                let v = (self.field as u8) << 7
+                    | (self.latched as u8) << 6
+                    | (self.ppu2_bus & 0x20)
+                    | 0x03;
                 self.latched = false;
                 self.h_rd_hi = false;
                 self.v_rd_hi = false;
@@ -319,7 +325,9 @@ impl Ppu {
                 let bg = ((reg - 0x0D) >> 1) as usize;
                 if reg & 1 == 1 {
                     // BGnHOFS
-                    let val = ((v as u16) << 8) | (self.bgofs_latch & !7) as u16 | (self.bghofs_latch & 7) as u16;
+                    let val = ((v as u16) << 8)
+                        | (self.bgofs_latch & !7) as u16
+                        | (self.bghofs_latch & 7) as u16;
                     self.hofs[bg] = val & 0x3FF;
                     self.bgofs_latch = v;
                     self.bghofs_latch = v;
@@ -382,7 +390,8 @@ impl Ppu {
                 if !self.cg_wr_hi {
                     self.cg_latch = v;
                 } else {
-                    self.cgram[self.cgadd as usize] = ((v as u16 & 0x7F) << 8) | self.cg_latch as u16;
+                    self.cgram[self.cgadd as usize] =
+                        ((v as u16 & 0x7F) << 8) | self.cg_latch as u16;
                     self.cgadd = self.cgadd.wrapping_add(1);
                 }
                 self.cg_wr_hi = !self.cg_wr_hi;
@@ -446,6 +455,29 @@ impl Ppu {
     }
 
     /// 224 or 239 visible lines (SETINI bit 2).
+    /// One-line summary of the display registers (debugging aid): mode, layers, windows, color math, hi-res/interlace bits.
+    pub fn debug_regs(&self) -> String {
+        format!(
+            "inidisp={:02x} bgmode={:02x} mosaic={:02x} tm={:02x} ts={:02x} tmw={:02x} tsw={:02x} w12={:02x} w34={:02x} wobj={:02x} wlog={:02x}/{:02x} wh={:02x?} cgwsel={:02x} cgadsub={:02x} setini={:02x} obsel={:02x} m7sel={:02x} bgsc={:02x?} nba={:02x?} hofs={:04x?} vofs={:04x?}",
+            self.inidisp, self.bgmode, self.mosaic, self.tm, self.ts, self.tmw, self.tsw, self.w12sel, self.w34sel, self.wobjsel,
+            self.wbglog, self.wobjlog, self.wh, self.cgwsel, self.cgadsub, self.setini, self.obsel, self.m7sel, self.bgsc, self.bgnba,
+            self.hofs, self.vofs
+        )
+    }
+
+    /// Raw OAM (512 bytes of sprite entries followed by 32 bytes of high bits).
+    pub fn oam_bytes(&self) -> &[u8; 544] {
+        &self.oam
+    }
+
+    pub fn cgram_words(&self) -> &[u16; 256] {
+        &self.cgram
+    }
+
+    pub fn vram_words(&self) -> &[u16] {
+        &self.vram
+    }
+
     pub fn visible_lines(&self) -> u16 {
         if self.setini & 4 != 0 {
             239

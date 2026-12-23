@@ -35,7 +35,10 @@ impl Bus for Flat {
 fn spc700_singlestep() {
     let dir = std::path::Path::new("/var/tmp/snes-tests/spc700/v1");
     if !dir.is_dir() {
-        eprintln!("skipping: {} absent (run tests/fetch-singlestep.sh)", dir.display());
+        eprintln!(
+            "skipping: {} absent (run tests/fetch-singlestep.sh)",
+            dir.display()
+        );
         return;
     }
     let (mut total, mut bad) = (0usize, 0usize);

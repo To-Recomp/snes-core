@@ -24,9 +24,14 @@ fn main() {
         .into_iter()
         .map(|(addr, e, m, x)| discover::Seed {
             addr,
-            ctx: if e { decode::CTX_E } else { (m as u8) * decode::CTX_M | (x as u8) * decode::CTX_X },
+            ctx: if e {
+                decode::CTX_E
+            } else {
+                (m as u8) * decode::CTX_M | (x as u8) * decode::CTX_X
+            },
         })
         .collect();
-    let r = gen::generate(&rom, &seeds, &out, &gen::Options::default()).expect("lift synthetic ROM");
+    let r =
+        gen::generate(&rom, &seeds, &out, &gen::Options::default()).expect("lift synthetic ROM");
     assert!(r.blocks > 5);
 }

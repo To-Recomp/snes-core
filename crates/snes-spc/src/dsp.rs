@@ -105,7 +105,13 @@ pub fn brr_decode(hdr: u8, data: &[u8; 8], p1: &mut i32, p2: &mut i32) -> [i16; 
         let byte = data[i >> 1];
         let nib = if i & 1 == 0 { byte >> 4 } else { byte & 15 };
         let mut s = ((nib as i8) << 4 >> 4) as i32;
-        s = if range <= 12 { (s << range) >> 1 } else if s < 0 { -2048 } else { 0 };
+        s = if range <= 12 {
+            (s << range) >> 1
+        } else if s < 0 {
+            -2048
+        } else {
+            0
+        };
         let (a, b) = (*p1, *p2);
         match filter {
             1 => s += a + ((-a) >> 4),
@@ -173,6 +179,14 @@ impl Dsp {
         }
     }
 
+    /// State as after loading a `.spc` file: the 128 registers, every voice idle, the voices named by KON
+    /// starting at the first sample, noise and echo restarted (what a snapshot cannot carry).
+    pub fn load_regs(&mut self, regs: &[u8; 128]) {
+        *self = Dsp::new();
+        self.regs = *regs;
+        self.kon_pending = regs[KON];
+    }
+
     pub fn read(&self, addr: u8) -> u8 {
         self.regs[(addr & 0x7F) as usize]
     }
@@ -203,7 +217,11 @@ impl Dsp {
 
     fn step_env(&mut self, v: usize) {
         let base = v << 4;
-        let (adsr1, adsr2, gain) = (self.regs[base + R_ADSR1], self.regs[base + R_ADSR2], self.regs[base + R_GAIN]);
+        let (adsr1, adsr2, gain) = (
+            self.regs[base + R_ADSR1],
+            self.regs[base + R_ADSR2],
+            self.regs[base + R_GAIN],
+        );
         let counter = self.counter;
         let vo = &mut self.voices[v];
         if vo.state == EnvState::Release {
@@ -285,8 +303,9 @@ impl Dsp {
         vo.counter = 0;
         vo.env = 0;
         vo.state = EnvState::Attack;
-        // Preload so that the first output is exactly the first BRR sample.
-        for _ in 0..3 {
+        // Hardware prefetch: the BRR decoder fills the four-sample interpolation buffer during the key-on delay, so the
+        // first output is the Gaussian at phase 0 over samples 0..3, centred on the second BRR sample.
+        for _ in 0..4 {
             let s = self.next_brr(ram, v);
             let w = &mut self.voices[v].win;
             *w = [w[1], w[2], w[3], s];
@@ -295,7 +314,11 @@ impl Dsp {
 
     /// Produce one stereo sample, reading/writing `ram` for BRR data and echo.
     pub fn sample(&mut self, ram: &mut [u8; 65536]) -> (i16, i16) {
-        self.counter = if self.counter == 0 { 0x77FF } else { self.counter - 1 };
+        self.counter = if self.counter == 0 {
+            0x77FF
+        } else {
+            self.counter - 1
+        };
         let flg = self.regs[FLG];
         if Self::rate_event(self.counter, flg & 0x1F) {
             self.noise = noise_step(self.noise);
@@ -332,7 +355,8 @@ impl Dsp {
                 continue;
             }
             self.step_env(v);
-            let mut pitch = self.regs[base + R_PL] as i32 | ((self.regs[base + R_PH] & 0x3F) as i32) << 8;
+            let mut pitch =
+                self.regs[base + R_PL] as i32 | ((self.regs[base + R_PH] & 0x3F) as i32) << 8;
             if pmon & bit != 0 && v > 0 {
                 pitch = ((pitch * ((prev_out >> 5) + 0x400)) >> 10).clamp(0, 0x3FFF);
             }
@@ -370,7 +394,9 @@ impl Dsp {
             self.echo_length = ((self.regs[EDL] & 15) as u16) << 11;
         }
         let addr = (((self.regs[ESA] as usize) << 8) + self.echo_offset as usize) & 0xFFFF;
-        let rd = |a: usize| -> i32 { i16::from_le_bytes([ram[a & 0xFFFF], ram[(a + 1) & 0xFFFF]]) as i32 };
+        let rd = |a: usize| -> i32 {
+            i16::from_le_bytes([ram[a & 0xFFFF], ram[(a + 1) & 0xFFFF]]) as i32
+        };
         let (el, er) = (rd(addr) >> 1, rd(addr + 2) >> 1);
         self.fir_hist[0][self.fir_pos] = el;
         self.fir_hist[1][self.fir_pos] = er;
@@ -411,7 +437,10 @@ impl Dsp {
             let e = (f * self.regs[evol] as i8 as i32) >> 7;
             clamp16(m + e) as i16
         };
-        (mix(main_l, MVOLL, fir[0], EVOLL), mix(main_r, MVOLR, fir[1], EVOLR))
+        (
+            mix(main_l, MVOLL, fir[0], EVOLL),
+            mix(main_r, MVOLR, fir[1], EVOLR),
+        )
     }
 }
 
@@ -492,7 +521,9 @@ mod tests {
         assert_eq!(RATE_PERIOD.len(), 32);
         assert_eq!(RATE_OFFSET.len(), 32);
         for rate in 1..32u8 {
-            let n = (0..0x7800u32).filter(|&c| Dsp::rate_event(c as u16, rate)).count() as u32;
+            let n = (0..0x7800u32)
+                .filter(|&c| Dsp::rate_event(c as u16, rate))
+                .count() as u32;
             assert_eq!(n, 0x7800 / RATE_PERIOD[rate as usize] as u32, "rate {rate}");
         }
         assert!(!Dsp::rate_event(0, 0));
@@ -503,7 +534,10 @@ mod tests {
     fn gauss_kernel_normalised() {
         assert_eq!(GAUSS.len(), 512);
         for i in 0..256 {
-            let s = GAUSS[0xFF - i] as i32 + GAUSS[0x1FF - i] as i32 + GAUSS[0x100 + i] as i32 + GAUSS[i] as i32;
+            let s = GAUSS[0xFF - i] as i32
+                + GAUSS[0x1FF - i] as i32
+                + GAUSS[0x100 + i] as i32
+                + GAUSS[i] as i32;
             assert!((0x7FD..=0x802).contains(&s), "i={i} sum={s:#x}");
         }
     }
@@ -555,7 +589,18 @@ mod tests {
         for b in &mut ram[0x401..0x409] {
             *b = 0x77;
         }
-        for (r, v) in [(DIR, 3), (FLG, 0x20), (MVOLL, 0x7F), (MVOLR, 0x7F), (R_VOLL, 0x7F), (R_VOLR, 0x7F), (R_PL, 0x00), (R_PH, 0x10), (R_ADSR1, 0x00), (R_GAIN, 0x7F)] {
+        for (r, v) in [
+            (DIR, 3),
+            (FLG, 0x20),
+            (MVOLL, 0x7F),
+            (MVOLR, 0x7F),
+            (R_VOLL, 0x7F),
+            (R_VOLR, 0x7F),
+            (R_PL, 0x00),
+            (R_PH, 0x10),
+            (R_ADSR1, 0x00),
+            (R_GAIN, 0x7F),
+        ] {
             dsp.write(r as u8, v);
         }
     }
@@ -576,6 +621,30 @@ mod tests {
         }
         assert_eq!(first, Some(5));
         assert_eq!(dsp.read(ENDX as u8) & 1, 1);
+    }
+
+    #[test]
+    fn first_output_interpolates_the_first_four_brr_samples() {
+        let mut ram = Box::new([0u8; 65536]);
+        let mut dsp = Dsp::new();
+        setup_voice(&mut ram, &mut dsp);
+        // range 12, filter 0: samples 0, 4<<11, 0, 0, ... (second nibble pair is the second sample)
+        ram[0x400] = 0xC3;
+        ram[0x401..0x409].copy_from_slice(&[0x04, 0x00, 0x00, 0x00, 0, 0, 0, 0]);
+        dsp.write(R_VOLL as u8, 0x7F);
+        dsp.write(KON as u8, 1);
+        let first = (0..20)
+            .map(|_| dsp.sample(&mut ram).0)
+            .find(|&l| l != 0)
+            .expect("voice must sound");
+        // Hardware rule: window = [s0, s1, s2, s3] at phase 0, weights G[255], G[511], G[256], G[0]; s1 = 4<<11 (x2 domain).
+        let s1 = 2 * (4 << 11);
+        let g = gauss_interp(&[0, s1, 0, 0], 0);
+        let env = 0x7F0;
+        let out = ((g * env) >> 11) as i32;
+        let l = clamp16(((out * 0x7F) >> 7) as i32);
+        let expect = ((l * 0x7F) >> 7) as i16;
+        assert_eq!(first, expect);
     }
 
     #[test]
@@ -608,7 +677,16 @@ mod tests {
         let mut ram = Box::new([0u8; 65536]);
         let mut dsp = Dsp::new();
         // ESA=$10 EDL=0 -> the 4-byte buffer at $1000 is re-read every sample
-        for (r, v) in [(ESA, 0x10), (EDL, 0), (FLG, 0x00), (EVOLL, 0x40), (EVOLR, 0x40), (EFB, 0), (0x7F, 0x40), (0x6F, 0x20)] {
+        for (r, v) in [
+            (ESA, 0x10),
+            (EDL, 0),
+            (FLG, 0x00),
+            (EVOLL, 0x40),
+            (EVOLR, 0x40),
+            (EFB, 0),
+            (0x7F, 0x40),
+            (0x6F, 0x20),
+        ] {
             dsp.write(r as u8, v);
         }
         ram[0x1000..0x1002].copy_from_slice(&0x4000i16.to_le_bytes());
@@ -626,7 +704,14 @@ mod tests {
     fn echo_feedback_recirculates() {
         let mut ram = Box::new([0u8; 65536]);
         let mut dsp = Dsp::new();
-        for (r, v) in [(ESA, 0x10), (EDL, 0), (FLG, 0x00), (EVOLL, 0x7F), (EFB, 0x40), (0x7F, 0x40)] {
+        for (r, v) in [
+            (ESA, 0x10),
+            (EDL, 0),
+            (FLG, 0x00),
+            (EVOLL, 0x7F),
+            (EFB, 0x40),
+            (0x7F, 0x40),
+        ] {
             dsp.write(r as u8, v);
         }
         ram[0x1000..0x1002].copy_from_slice(&0x4000i16.to_le_bytes());

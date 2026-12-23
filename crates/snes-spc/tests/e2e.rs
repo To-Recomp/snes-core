@@ -10,7 +10,10 @@ fn wait_port(spc: &mut Spc, port: u8, want: u8) {
         }
         spc.run(8);
     }
-    panic!("timeout waiting for port{port}=={want:#x}, got {:#x}", spc.cpu_read(port));
+    panic!(
+        "timeout waiting for port{port}=={want:#x}, got {:#x}",
+        spc.cpu_read(port)
+    );
 }
 
 /// Documented IPL protocol as seen from the main CPU.
@@ -69,7 +72,11 @@ fn play(pitch: u16, vol_l: u8, vol_r: u8, samples: usize) -> Vec<i16> {
     }
     prog.extend_from_slice(&[0x2F, 0xFE]); // BRA $
     let dir = [0x00, 0x04, 0x00, 0x04];
-    upload(&mut spc, &[(0x0200, &prog), (0x0300, &dir), (0x0400, &brr_square())], 0x0200);
+    upload(
+        &mut spc,
+        &[(0x0200, &prog), (0x0300, &dir), (0x0400, &brr_square())],
+        0x0200,
+    );
     // IPL is replaced by the uploaded program; discard audio up to now.
     let mut out = Vec::new();
     spc.take_audio(&mut out);
@@ -103,7 +110,9 @@ fn looping_sample_is_periodic_and_balanced() {
     assert!(l.iter().any(|&s| s.abs() > 1000), "audio is silent");
     // skip the first samples (upload leftovers / key-on delay), then exactly periodic
     let w = &l[100..];
-    let period = (1..200).find(|&p| (0..w.len() - p).all(|i| w[i] == w[i + p])).expect("not periodic");
+    let period = (1..200)
+        .find(|&p| (0..w.len() - p).all(|i| w[i] == w[i + p]))
+        .expect("not periodic");
     assert_eq!(period, 32);
     // balance follows the voice volumes ($60:$30 = 2:1)
     let peak_l = l.iter().map(|s| s.abs()).max().unwrap() as f64;
@@ -119,7 +128,9 @@ fn pitch_scales_period() {
     let out = play(0x1000, 0x7F, 0x7F, 300);
     let l: Vec<i32> = out.chunks(2).map(|c| c[0] as i32).collect();
     let w = &l[100..];
-    let period = (1..100).find(|&p| (0..w.len() - p).all(|i| w[i] == w[i + p])).unwrap();
+    let period = (1..100)
+        .find(|&p| (0..w.len() - p).all(|i| w[i] == w[i + p]))
+        .unwrap();
     assert_eq!(period, 16);
     // negative right volume inverts that channel
     let out = play(0x1000, 0x40, 0xC0, 200);
@@ -176,7 +187,11 @@ fn host_port_write_landing_mid_loop_is_not_a_new_command() {
             spc.cpu_write(0, i);
             wait_port(&mut spc, 0, i);
         }
-        assert_eq!(&spc.ram()[0x500..0x504], &[0x40, 0x41, 0x42, 0x43], "lag {lag}");
+        assert_eq!(
+            &spc.ram()[0x500..0x504],
+            &[0x40, 0x41, 0x42, 0x43],
+            "lag {lag}"
+        );
     }
 }
 
@@ -214,7 +229,11 @@ fn deferred_write_does_not_overtake_spc_read() {
         spc.ram()[0x10]
     }
     assert_eq!(run(true), 0xE0);
-    assert_eq!(run(false), 0x24, "control: an immediate write is visible in the SPC's past");
+    assert_eq!(
+        run(false),
+        0x24,
+        "control: an immediate write is visible in the SPC's past"
+    );
 }
 
 fn spc_with_program(code: &[u8]) -> Spc {

@@ -12,7 +12,13 @@ impl Resampler {
     /// `step` = source_rate / dest_rate.
     pub fn new(src_rate: u32, dst_rate: u32) -> Self {
         let step = src_rate as f64 / dst_rate as f64;
-        Resampler { base: step, step, frac: 0.0, cur: [0; 2], next: [0; 2] }
+        Resampler {
+            base: step,
+            step,
+            frac: 0.0,
+            cur: [0; 2],
+            next: [0; 2],
+        }
     }
 
     /// Multiply the nominal step by `scale` (1.0 = exact ratio); takes effect on the next output frame.

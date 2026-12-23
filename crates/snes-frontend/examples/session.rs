@@ -1,0 +1,420 @@
+//! Interactive play session (interpreter): keeps one machine alive and executes commands read from stdin, one per line, so
+//! a game can be driven step by step (taps, pokes, WRAM inspection, screenshots, in-memory checkpoints) without replaying
+//! from power-on. Every frame and poke is recorded, `replay FILE` writes them as a `--script` plus `--poke` arguments
+//! that reproduce the run in `snes-run`/`top-sfc` (also lifted or `--verify`). Cheating aid: say which states were
+//! reached by `poke`.
+//!
+//! session ROM [--lock FILE]      with --lock, run/seq take an exclusive flock on FILE, kept until 10 min without input
+//!
+//! run N [HEX]            run N frames, optionally setting the held keys first
+//! seq TOKEN...           TOKEN = KEY[+KEY...][.FRAMES] (KEY: A B X Y L R START SELECT UP DOWN LEFT RIGHT, `-` = none; default 4 frames)
+//! poke ADDR VAL...       write WRAM bytes (hex; 17-bit offset or $7E0000..)       peek ADDR [LEN]    show WRAM
+//! find HEX...            WRAM offsets of a byte string                              snap NAME / diff NAME   WRAM changes since a snapshot
+//! mark NAME / back NAME  in-memory checkpoint of the whole machine and its log
+//! png FILE               screenshot                                                 wav FILE / wavstop   record audio
+//! seen                  distinct display setups seen at frame ends, with first frame
+//! ppu                    display register summary                                   hash   frame/audio hashes so far
+//! load FILE FRAME        run the script FILE up to FRAME     oam   visible sprites
+//! replay FILE            write script and poke list                                 sram FILE   write battery RAM
+//! release               give up the lock now
+//! quit
+use snes::key;
+use snes_frontend::headless::{wav_bytes, write_png};
+use snes_frontend::Script;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::BufRead;
+use std::path::PathBuf;
+
+struct Sess {
+    s: snes::Snes,
+    f: u64,
+    keys: u16,
+    script: Vec<(u64, u16)>,
+    pokes: Vec<(u64, usize, u8)>,
+    marks: HashMap<String, (snes::Snes, u64, u16, usize, usize)>,
+    snaps: HashMap<String, Vec<u8>>,
+    wav: Option<(PathBuf, Vec<i16>)>,
+    buf: Vec<i16>,
+    /// Distinct display setups (BG mode, SETINI, layers, windows, color math, mosaic) seen at the end of a frame, with the first frame.
+    seen: std::collections::BTreeMap<String, u64>,
+}
+
+fn parse_hex(t: &str) -> Result<usize, String> {
+    usize::from_str_radix(t.trim_start_matches("0x").trim_start_matches('$'), 16)
+        .map_err(|_| format!("bad hex '{t}'"))
+}
+
+fn addr(t: &str) -> Result<usize, String> {
+    let a = parse_hex(t)?;
+    Ok(if (0x7E_0000..=0x7F_FFFF).contains(&a) {
+        a - 0x7E_0000
+    } else {
+        a
+    })
+}
+
+fn key_of(n: &str) -> Result<u16, String> {
+    Ok(match n.to_ascii_uppercase().as_str() {
+        "A" => key::A,
+        "B" => key::B,
+        "X" => key::X,
+        "Y" => key::Y,
+        "L" => key::L,
+        "R" => key::R,
+        "START" => key::START,
+        "SELECT" => key::SELECT,
+        "UP" => key::UP,
+        "DOWN" => key::DOWN,
+        "LEFT" => key::LEFT,
+        "RIGHT" => key::RIGHT,
+        "-" | "NONE" => 0,
+        h => return Err(format!("unknown key '{h}'")),
+    })
+}
+
+impl Sess {
+    fn set_keys(&mut self, k: u16) {
+        if k != self.keys || self.script.is_empty() {
+            self.keys = k;
+            self.script.push((self.f + 1, k));
+        }
+    }
+
+    fn frames(&mut self, n: u64) {
+        for _ in 0..n {
+            self.f += 1;
+            self.s.set_pad(0, self.keys);
+            self.s.run_frame();
+            let r = self.s.bus.ppu.debug_regs();
+            let sig: String = r
+                .split(' ')
+                .filter(|t| {
+                    ![
+                        "inidisp", "hofs", "vofs", "wh=", "wh", "bgsc", "nba", "m7sel",
+                    ]
+                    .iter()
+                    .any(|p| t.starts_with(p))
+                        && !t.contains(']')
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !self.seen.contains_key(&sig) {
+                self.seen.insert(sig, self.f);
+            }
+            self.buf.clear();
+            self.s.take_audio(&mut self.buf);
+            if let Some((_, w)) = self.wav.as_mut() {
+                w.extend_from_slice(&self.buf);
+            }
+        }
+    }
+
+    fn exec(&mut self, line: &str) -> Result<String, String> {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        let Some(&cmd) = t.first() else {
+            return Ok(String::new());
+        };
+        let a = &t[1..];
+        let need = |n: usize| {
+            if a.len() >= n {
+                Ok(())
+            } else {
+                Err(format!("{cmd}: needs {n} argument(s)"))
+            }
+        };
+        match cmd {
+            "run" => {
+                need(1)?;
+                if let Some(h) = a.get(1) {
+                    self.set_keys(parse_hex(h)? as u16);
+                }
+                self.frames(a[0].parse().map_err(|_| "bad N")?);
+            }
+            "seq" => {
+                for tok in a {
+                    let (ks, n) = match tok.split_once('.') {
+                        Some((k, n)) => (k, n.parse::<u64>().map_err(|_| "bad frames")?),
+                        None => (*tok, 4),
+                    };
+                    let mut m = 0;
+                    for k in ks.split('+') {
+                        m |= key_of(k)?;
+                    }
+                    self.set_keys(m);
+                    self.frames(n);
+                }
+            }
+            "poke" => {
+                need(2)?;
+                let base = addr(a[0])?;
+                for (i, v) in a[1..].iter().enumerate() {
+                    let v = parse_hex(v)? as u8;
+                    self.s.poke_wram(base + i, v);
+                    self.pokes.push((self.f + 1, (base + i) & 0x1FFFF, v));
+                }
+            }
+            "peek" => {
+                need(1)?;
+                let base = addr(a[0])?;
+                let len = a
+                    .get(1)
+                    .map(|l| l.parse::<usize>().unwrap_or(16))
+                    .unwrap_or(16);
+                let mut o = String::new();
+                for r in (0..len).step_by(16) {
+                    o += &format!("{:05x}:", base + r);
+                    for i in r..(r + 16).min(len) {
+                        o += &format!(" {:02x}", self.s.peek_wram(base + i));
+                    }
+                    o += "\n";
+                }
+                return Ok(o);
+            }
+            "find" => {
+                need(1)?;
+                let pat: Vec<u8> = a
+                    .iter()
+                    .map(|h| parse_hex(h).map(|v| v as u8))
+                    .collect::<Result<_, _>>()?;
+                let w: Vec<u8> = (0..0x20000).map(|i| self.s.peek_wram(i)).collect();
+                let hits: Vec<String> = w
+                    .windows(pat.len())
+                    .enumerate()
+                    .filter(|(_, x)| *x == &pat[..])
+                    .map(|(i, _)| format!("{i:05x}"))
+                    .take(200)
+                    .collect();
+                return Ok(hits.join(" "));
+            }
+            "snap" => {
+                need(1)?;
+                self.snaps.insert(
+                    a[0].into(),
+                    (0..0x20000).map(|i| self.s.peek_wram(i)).collect(),
+                );
+            }
+            "diff" => {
+                need(1)?;
+                let old = self.snaps.get(a[0]).ok_or("no such snapshot")?;
+                let mut o = String::new();
+                let mut n = 0;
+                for i in 0..0x20000 {
+                    let v = self.s.peek_wram(i);
+                    if v != old[i] {
+                        n += 1;
+                        if n <= 400 {
+                            o += &format!("{i:05x}:{:02x}>{v:02x} ", old[i]);
+                        }
+                    }
+                }
+                return Ok(format!("{n} bytes changed\n{o}"));
+            }
+            "mark" => {
+                need(1)?;
+                self.marks.insert(
+                    a[0].into(),
+                    (
+                        self.s.fork(),
+                        self.f,
+                        self.keys,
+                        self.script.len(),
+                        self.pokes.len(),
+                    ),
+                );
+            }
+            "back" => {
+                need(1)?;
+                let (m, f, k, sl, pl) = self.marks.get(a[0]).ok_or("no such mark")?;
+                self.s = m.fork();
+                self.f = *f;
+                self.keys = *k;
+                self.script.truncate(*sl);
+                self.pokes.truncate(*pl);
+            }
+            "png" => {
+                need(1)?;
+                write_png(
+                    std::path::Path::new(a[0]),
+                    self.s.fb(),
+                    self.s.visible_lines(),
+                )?;
+            }
+            "wav" => {
+                need(1)?;
+                self.wav = Some((a[0].into(), Vec::new()));
+            }
+            "wavstop" => {
+                if let Some((p, w)) = self.wav.take() {
+                    std::fs::write(&p, wav_bytes(&w)).map_err(|e| e.to_string())?;
+                    return Ok(format!("{} samples", w.len() / 2));
+                }
+            }
+            "load" => {
+                need(2)?;
+                let mut sc =
+                    Script::parse(&std::fs::read_to_string(a[0]).map_err(|e| e.to_string())?)?;
+                let until: u64 = a[1].parse().map_err(|_| "bad frame")?;
+                while self.f < until {
+                    let k = sc.keys_at(self.f + 1);
+                    self.set_keys(k);
+                    self.frames(1);
+                }
+            }
+            "oam" => {
+                let o = self.s.bus.ppu.oam_bytes();
+                let mut out = String::new();
+                for i in 0..128 {
+                    let hi = (o[512 + i / 4] >> ((i % 4) * 2)) & 3;
+                    let (x, y, t, at) = (
+                        o[i * 4] as u16 | ((hi & 1) as u16) << 8,
+                        o[i * 4 + 1],
+                        o[i * 4 + 2],
+                        o[i * 4 + 3],
+                    );
+                    if y < 224 || y > 240 {
+                        out += &format!(
+                            "#{i} x={} y={y} tile={t:02x} attr={at:02x} {}\n",
+                            if x >= 256 { x as i32 - 512 } else { x as i32 },
+                            if hi & 2 != 0 { "large" } else { "small" }
+                        );
+                    }
+                }
+                return Ok(out);
+            }
+            "seen" => {
+                return Ok(self
+                    .seen
+                    .iter()
+                    .map(|(k, f)| format!("{f}: {k}\n"))
+                    .collect())
+            }
+            "ppu" => return Ok(self.s.bus.ppu.debug_regs() + "\n"),
+            "hash" => {
+                let rows = self.s.visible_lines();
+                let h = self.s.fb()[..snes::WIDTH * rows]
+                    .iter()
+                    .fold(0xcbf29ce484222325u64, |h, p| {
+                        (h ^ *p as u64).wrapping_mul(0x100000001b3)
+                    });
+                return Ok(format!("frame {} fb {h:016x}\n", self.f));
+            }
+            "replay" => {
+                need(1)?;
+                let mut o = String::new();
+                for (f, k) in &self.script {
+                    o += &format!("{f} {k:x}\n");
+                }
+                std::fs::write(a[0], o).map_err(|e| e.to_string())?;
+                let pk: Vec<String> = self
+                    .pokes
+                    .iter()
+                    .map(|(f, a, v)| format!("--poke {f}:{a:x}:{v:x}"))
+                    .collect();
+                std::fs::write(format!("{}.pokes", a[0]), pk.join(" "))
+                    .map_err(|e| e.to_string())?;
+                return Ok(format!("{} frames\n", self.f));
+            }
+            "spc" => {
+                need(1)?;
+                std::fs::write(a[0], self.s.export_spc()).map_err(|e| e.to_string())?;
+            }
+            "sram" => {
+                need(1)?;
+                std::fs::write(a[0], self.s.sram()).map_err(|e| e.to_string())?;
+            }
+            "cpu" => {
+                let c = self.s.cpu_state();
+                return Ok(format!(
+                    "frame {} pc={:02x}:{:04x} p={:02x} a={:04x}\n",
+                    self.f, c.pbr, c.pc, c.p, c.a
+                ));
+            }
+            _ => return Err(format!("unknown command {cmd}")),
+        }
+        Ok(String::new())
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mut rom = None;
+    let mut lock = None;
+    while let Some(a) = args.next() {
+        if a == "--lock" {
+            lock = args.next().map(|p| {
+                File::options()
+                    .create(true)
+                    .append(true)
+                    .open(p)
+                    .expect("lock file")
+            });
+        } else {
+            rom = Some(a);
+        }
+    }
+    let rom = rom.expect("usage: session ROM [--lock FILE]");
+    let s = snes::Snes::new(std::fs::read(rom).expect("rom"), None).expect("machine");
+    let mut se = Sess {
+        s,
+        f: 0,
+        keys: 0,
+        script: Vec::new(),
+        pokes: Vec::new(),
+        marks: HashMap::new(),
+        snaps: HashMap::new(),
+        wav: None,
+        buf: Vec::new(),
+        seen: Default::default(),
+    };
+    // The lock is taken for commands that run frames and kept while commands keep coming, so an interactive burst
+    // waits in the queue once; it is released after `IDLE` without input.
+    const IDLE: std::time::Duration = std::time::Duration::from_secs(600);
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for l in std::io::stdin().lock().lines() {
+            if tx.send(l.expect("stdin")).is_err() {
+                break;
+            }
+        }
+    });
+    let mut held = false;
+    loop {
+        let line = match rx.recv_timeout(IDLE) {
+            Ok(l) => l,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let (true, Some(l)) = (held, &lock) {
+                    l.unlock().expect("unlock");
+                    held = false;
+                }
+                match rx.recv() {
+                    Ok(l) => l,
+                    Err(_) => break,
+                }
+            }
+            Err(_) => break,
+        };
+        let line = line.trim();
+        if line == "quit" {
+            break;
+        }
+        if line == "release" {
+            if let (true, Some(l)) = (held, &lock) {
+                l.unlock().expect("unlock");
+                held = false;
+            }
+            println!("ok {}", se.f);
+            continue;
+        }
+        if matches!(line.split_whitespace().next(), Some("run" | "seq" | "load")) && !held {
+            if let Some(l) = &lock {
+                l.lock().expect("flock");
+                held = true;
+            }
+        }
+        match se.exec(line) {
+            Ok(o) => println!("{o}ok {}", se.f),
+            Err(e) => println!("ERR {e}"),
+        }
+    }
+}

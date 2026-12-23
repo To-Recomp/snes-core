@@ -83,7 +83,8 @@ pub fn mirror_rom(mut off: usize, len: usize) -> usize {
 }
 
 fn plausible_title(t: &[u8]) -> bool {
-    t.iter().all(|&b| (0x20..=0x7E).contains(&b) || (0xA0..=0xDF).contains(&b) || b == 0)
+    t.iter()
+        .all(|&b| (0x20..=0x7E).contains(&b) || (0xA0..=0xDF).contains(&b) || b == 0)
 }
 
 /// Header plausibility score of the candidate header at `base`.
@@ -156,7 +157,11 @@ impl Cartridge {
             return Err(format!("ROM too small ({} bytes)", data.len()));
         }
         let mut best: Option<(i32, MapMode, usize)> = None;
-        let cands: [(MapMode, usize); 3] = [(MapMode::ExHiRom, 0x40FFC0), (MapMode::HiRom, 0xFFC0), (MapMode::LoRom, 0x7FC0)];
+        let cands: [(MapMode, usize); 3] = [
+            (MapMode::ExHiRom, 0x40FFC0),
+            (MapMode::HiRom, 0xFFC0),
+            (MapMode::LoRom, 0x7FC0),
+        ];
         for (map, base) in cands {
             if map == MapMode::ExHiRom && data.len() <= 0x400000 {
                 continue;
@@ -171,8 +176,23 @@ impl Cartridge {
             return Err(format!("no plausible SNES header (best score {s})"));
         }
         let h = &data[base..base + 0x40];
-        let title: String = h[0..21].iter().map(|&b| if (0x20..0x7F).contains(&b) { b as char } else if b == 0 { ' ' } else { '?' }).collect();
-        let sram_size = if h[0x18] == 0 { 0 } else { 1024usize << h[0x18].min(7) };
+        let title: String = h[0..21]
+            .iter()
+            .map(|&b| {
+                if (0x20..0x7F).contains(&b) {
+                    b as char
+                } else if b == 0 {
+                    ' '
+                } else {
+                    '?'
+                }
+            })
+            .collect();
+        let sram_size = if h[0x18] == 0 {
+            0
+        } else {
+            1024usize << h[0x18].min(7)
+        };
         let info = CartInfo {
             title: title.trim_end().to_string(),
             map,
@@ -181,12 +201,20 @@ impl Cartridge {
             region: region_of(h[0x19]),
             country: h[0x19],
             fast_rom: h[0x15] & 0x10 != 0,
-            checksum_ok: (h[0x1C] as u16 | (h[0x1D] as u16) << 8) ^ (h[0x1E] as u16 | (h[0x1F] as u16) << 8) == 0xFFFF,
+            checksum_ok: (h[0x1C] as u16 | (h[0x1D] as u16) << 8)
+                ^ (h[0x1E] as u16 | (h[0x1F] as u16) << 8)
+                == 0xFFFF,
             chipset: h[0x16],
             reset_vector: h[0x3C] as u16 | (h[0x3D] as u16) << 8,
             had_copier_header,
         };
-        let mut c = Cartridge { info, rom: data.into(), sram: vec![0; sram_size], sram_mask: sram_size.wrapping_sub(1), pages: Vec::new() };
+        let mut c = Cartridge {
+            info,
+            rom: data.into(),
+            sram: vec![0; sram_size],
+            sram_mask: sram_size.wrapping_sub(1),
+            pages: Vec::new(),
+        };
         if let Some(s) = sram {
             c.load_sram(s);
         }
@@ -338,7 +366,8 @@ pub(crate) mod tests {
             MapMode::ExHiRom => 0x25,
         };
         h[0x16] = if sram_kb_exp > 0 { 0x02 } else { 0x00 };
-        h[0x17] = (len.trailing_zeros() as u8).saturating_sub(10) + if len.is_power_of_two() { 0 } else { 1 };
+        h[0x17] = (len.trailing_zeros() as u8).saturating_sub(10)
+            + if len.is_power_of_two() { 0 } else { 1 };
         h[0x18] = sram_kb_exp;
         h[0x19] = 0;
         h[0x1C] = 0x34;
@@ -466,15 +495,20 @@ pub(crate) mod tests {
 
     #[test]
     fn sram_round_trip_and_mask() {
-        let mut c = Cartridge::new(make(MapMode::LoRom, 0x100000, 1, "S"), Some(&[1, 2, 3])).unwrap();
+        let mut c =
+            Cartridge::new(make(MapMode::LoRom, 0x100000, 1, "S"), Some(&[1, 2, 3])).unwrap();
         assert_eq!(c.sram().len(), 2048);
         assert_eq!(&c.sram()[..4], &[1, 2, 3, 0]);
-        let Page::Sram(b) = c.page(0x70_0000) else { panic!() };
+        let Page::Sram(b) = c.page(0x70_0000) else {
+            panic!()
+        };
         assert!(c.sram_write(b, 0x70_0005, 9));
         assert!(!c.sram_write(b, 0x70_0005, 9));
         // 2 KiB mirrored across the 32 KiB window
         assert_eq!(c.sram_byte(b, 0x70_0005), 9);
-        let Page::Sram(b2) = c.page(0x70_2000) else { panic!() };
+        let Page::Sram(b2) = c.page(0x70_2000) else {
+            panic!()
+        };
         assert_eq!(c.sram_byte(b2, 0x70_2005), 9);
     }
 }

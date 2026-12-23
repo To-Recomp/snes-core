@@ -4,11 +4,12 @@ pub mod cpu;
 pub mod dsp;
 pub mod gauss;
 pub mod ipl;
+pub mod spcfile;
 pub mod timing;
 
 use cpu::{Bus, Cpu};
-use std::collections::VecDeque;
 use dsp::Dsp;
+use std::collections::VecDeque;
 
 pub const SAMPLE_RATE: u32 = 32_000;
 /// SPC cycles per DSP output sample.
@@ -196,6 +197,36 @@ impl Spc {
         self.cpu.pc = pc;
     }
 
+    /// Timer state needed by `spcfile`: `(enabled, target)` of timer `i`.
+    pub(crate) fn timer_cfg(&self, i: usize) -> (bool, u8) {
+        (self.core.timers[i].enabled, self.core.timers[i].target)
+    }
+
+    /// Set the registers a `.spc` file carries: control ($F1), DSP address ($F2), timer targets ($FA-$FC) and the
+    /// CPU-to-SPC ports; timers start counting from zero.
+    pub(crate) fn load_io(&mut self, ctl: u8, dsp_addr: u8, targets: [u8; 3], ports_in: [u8; 4]) {
+        self.core.ctl = ctl;
+        self.core.dsp_addr = dsp_addr;
+        self.core.ports_in = ports_in;
+        for (i, t) in self.core.timers.iter_mut().enumerate() {
+            *t = Timer {
+                enabled: ctl & (1 << i) != 0,
+                target: targets[i],
+                ..Timer::default()
+            };
+        }
+    }
+
+    pub(crate) fn ctl(&self) -> u8 {
+        self.core.ctl
+    }
+    pub(crate) fn dsp_addr(&self) -> u8 {
+        self.core.dsp_addr
+    }
+    pub(crate) fn ports_in(&self) -> [u8; 4] {
+        self.core.ports_in
+    }
+
     pub fn ram(&self) -> &[u8; 65536] {
         &self.core.ram
     }
@@ -224,13 +255,22 @@ impl Spc {
     /// SPC lag by more than the instruction in flight).
     pub fn cpu_write_in(&mut self, port: u8, v: u8, delay: u64) {
         let due = (self.core.cyc as i64 + self.budget).max(0) as u64 + delay;
-        let at = self.core.pending.iter().rposition(|p| p.0 <= due).map_or(0, |i| i + 1);
+        let at = self
+            .core
+            .pending
+            .iter()
+            .rposition(|p| p.0 <= due)
+            .map_or(0, |i| i + 1);
         self.core.pending.insert(at, (due, port & 3, v));
     }
 
     fn next_cost(&self) -> i64 {
         let pc = self.cpu.pc;
-        let op = if self.core.ipl_visible(pc) { ipl::IPL[(pc - 0xFFC0) as usize] } else { self.core.ram[pc as usize] };
+        let op = if self.core.ipl_visible(pc) {
+            ipl::IPL[(pc - 0xFFC0) as usize]
+        } else {
+            self.core.ram[pc as usize]
+        };
         cpu::base_cycles(op) as i64
     }
 

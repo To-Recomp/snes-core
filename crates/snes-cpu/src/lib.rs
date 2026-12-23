@@ -283,7 +283,11 @@ impl Cpu {
             self.s = 0x100 | (self.s & 0xff);
         }
         // CLI/SEI/PLP change I on their last cycle, after the interrupt poll.
-        self.irq_inhibit = if matches!(op, 0x58 | 0x78 | 0x28) { i_before } else { self.p & I != 0 };
+        self.irq_inhibit = if matches!(op, 0x58 | 0x78 | 0x28) {
+            i_before
+        } else {
+            self.p & I != 0
+        };
     }
 
     // ---- bus helpers -------------------------------------------------------------------------------------------
@@ -318,12 +322,20 @@ impl Cpu {
     #[inline]
     fn push<B: Bus>(&mut self, bus: &mut B, v: u8, new: bool) {
         bus.write(self.s as u32, v);
-        self.s = if self.e && !new { 0x100 | (self.s.wrapping_sub(1) & 0xff) } else { self.s.wrapping_sub(1) };
+        self.s = if self.e && !new {
+            0x100 | (self.s.wrapping_sub(1) & 0xff)
+        } else {
+            self.s.wrapping_sub(1)
+        };
     }
 
     #[inline]
     fn pull<B: Bus>(&mut self, bus: &mut B, new: bool) -> u8 {
-        self.s = if self.e && !new { 0x100 | (self.s.wrapping_add(1) & 0xff) } else { self.s.wrapping_add(1) };
+        self.s = if self.e && !new {
+            0x100 | (self.s.wrapping_add(1) & 0xff)
+        } else {
+            self.s.wrapping_add(1)
+        };
         bus.read(self.s as u32)
     }
 
@@ -404,12 +416,18 @@ impl Cpu {
 
     #[inline]
     fn lin(a: u32) -> Addr {
-        Addr { a: a & 0xff_ffff, wrap16: false }
+        Addr {
+            a: a & 0xff_ffff,
+            wrap16: false,
+        }
     }
 
     #[inline]
     fn bank0(a: u16) -> Addr {
-        Addr { a: a as u32, wrap16: true }
+        Addr {
+            a: a as u32,
+            wrap16: true,
+        }
     }
 
     /// Indexed-address internal cycle: always for writes and 16-bit index, else only on a page crossing.
@@ -491,7 +509,11 @@ impl Cpu {
                 let a = self.fetch16::<W, B>(bus) as u32;
                 let bank = self.fetch8::<W, B>(bus) as u32;
                 let base = bank << 16 | a;
-                let idx = if mode == Mode::LongX { self.x as u32 } else { 0 };
+                let idx = if mode == Mode::LongX {
+                    self.x as u32
+                } else {
+                    0
+                };
                 Self::lin(base.wrapping_add(idx))
             }
             Mode::Sr => {
@@ -525,7 +547,12 @@ impl Cpu {
         }
     }
 
-    fn rmw<W: Ctx, B: Bus, F: FnOnce(u8, u16, bool) -> (u16, u8)>(&mut self, bus: &mut B, mode: Mode, f: F) {
+    fn rmw<W: Ctx, B: Bus, F: FnOnce(u8, u16, bool) -> (u16, u8)>(
+        &mut self,
+        bus: &mut B,
+        mode: Mode,
+        f: F,
+    ) {
         let wide = W::m(self);
         let ea = self.ea::<W, B>(bus, mode, true);
         let v = self.read_data(bus, ea, wide);
@@ -644,7 +671,11 @@ impl Cpu {
         let mut pv = self.p;
         if self.e {
             // The B flag (bit 4) is set for software interrupts (BRK, COP) only.
-            pv = if matches!(kind, Int::Brk | Int::Cop) { pv | X } else { pv & !X };
+            pv = if matches!(kind, Int::Brk | Int::Cop) {
+                pv | X
+            } else {
+                pv & !X
+            };
         }
         self.push(bus, pv, false);
         self.p |= I;
@@ -676,7 +707,11 @@ impl Cpu {
         bus.write((dst as u32) << 16 | self.y as u32, v);
         let wide = W::x(self);
         let step = |r: u16| -> u16 {
-            let n = if inc { r.wrapping_add(1) } else { r.wrapping_sub(1) };
+            let n = if inc {
+                r.wrapping_add(1)
+            } else {
+                r.wrapping_sub(1)
+            };
             if wide {
                 n
             } else {
@@ -1036,11 +1071,19 @@ impl Cpu {
             }
             0x9a => {
                 bus.idle();
-                self.s = if self.e { 0x100 | self.x & 0xff } else { self.x };
+                self.s = if self.e {
+                    0x100 | self.x & 0xff
+                } else {
+                    self.x
+                };
             }
             0x1b => {
                 bus.idle();
-                self.s = if self.e { 0x100 | self.a & 0xff } else { self.a };
+                self.s = if self.e {
+                    0x100 | self.a & 0xff
+                } else {
+                    self.a
+                };
             }
             0x3b => {
                 bus.idle();
@@ -1120,11 +1163,15 @@ impl Cpu {
             0xfe => self.rmw::<W, B, _>(bus, AbsX, alu::inc),
             0x04 | 0x0c => {
                 let a = self.a_val(mw);
-                self.rmw::<W, B, _>(bus, if op == 0x04 { Dp } else { Abs }, |p, v, w| alu::tsb(p, a, v, w));
+                self.rmw::<W, B, _>(bus, if op == 0x04 { Dp } else { Abs }, |p, v, w| {
+                    alu::tsb(p, a, v, w)
+                });
             }
             0x14 | 0x1c => {
                 let a = self.a_val(mw);
-                self.rmw::<W, B, _>(bus, if op == 0x14 { Dp } else { Abs }, |p, v, w| alu::trb(p, a, v, w));
+                self.rmw::<W, B, _>(bus, if op == 0x14 { Dp } else { Abs }, |p, v, w| {
+                    alu::trb(p, a, v, w)
+                });
             }
             // -- BIT --
             0x24 | 0x2c | 0x34 | 0x3c => {

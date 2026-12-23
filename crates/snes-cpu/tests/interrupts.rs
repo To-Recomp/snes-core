@@ -13,7 +13,12 @@ struct TBus {
 
 impl TBus {
     fn new() -> Self {
-        TBus { mem: vec![0; 1 << 24], cycles: 0, nmi: false, irq: false }
+        TBus {
+            mem: vec![0; 1 << 24],
+            cycles: 0,
+            nmi: false,
+            irq: false,
+        }
     }
     fn vec(&mut self, addr: usize, target: u16) {
         self.mem[addr] = target as u8;
@@ -70,10 +75,14 @@ fn nmi_native_entry() {
     assert_eq!((c.pc, c.pbr, c.s), (0x8123, 0, 0x1ffb));
     assert_eq!(c.p & 0x0c, 0x04, "I set, D cleared");
     assert_eq!(&b.mem[0x1ffc..0x2000], &[0x38, 0x67, 0x45, 0x12]); // P, PCL, PCH, PBR
-    // The IRQ stays pending but is masked now.
+                                                                   // The IRQ stays pending but is masked now.
     b.nmi = false;
     b.mem[0x8123] = 0xea; // NOP at the NMI handler (bank 0)
-    assert_eq!(run(&mut c, &mut b), 2, "IRQ is masked while I=1: the handler's NOP runs");
+    assert_eq!(
+        run(&mut c, &mut b),
+        2,
+        "IRQ is masked while I=1: the handler's NOP runs"
+    );
 }
 
 #[test]
@@ -116,7 +125,11 @@ fn emulation_interrupts_push_b_flag_correctly() {
     assert_eq!(run(&mut c, &mut b), 7);
     assert_eq!(c.pc, 0xb000);
     assert_eq!(b.mem[0x1fd], 0x20, "hardware interrupt pushes B=0");
-    assert_eq!(b.mem[0x1fe..0x200], [0x00, 0x30], "NMI pushes the unadvanced PC");
+    assert_eq!(
+        b.mem[0x1fe..0x200],
+        [0x00, 0x30],
+        "NMI pushes the unadvanced PC"
+    );
 }
 
 #[test]
@@ -131,7 +144,11 @@ fn wai_wakes_on_masked_irq_without_vectoring() {
     run(&mut c, &mut b);
     assert!(c.waiting);
     for _ in 0..5 {
-        assert_eq!(run(&mut c, &mut b), 1, "waiting burns one idle cycle per step");
+        assert_eq!(
+            run(&mut c, &mut b),
+            1,
+            "waiting burns one idle cycle per step"
+        );
         assert!(c.waiting);
     }
     b.irq = true;
@@ -152,7 +169,11 @@ fn wai_wakes_on_unmasked_irq_and_nmi_by_vectoring() {
     run(&mut c, &mut b);
     assert!(!c.waiting);
     assert_eq!(c.pc, 0x9000);
-    assert_eq!(b.mem[0x1ffd..0x1fff], [0x01, 0x40], "returns to the instruction after WAI");
+    assert_eq!(
+        b.mem[0x1ffd..0x1fff],
+        [0x01, 0x40],
+        "returns to the instruction after WAI"
+    );
 
     let mut c = native(0x4000);
     b.irq = false;
@@ -218,7 +239,10 @@ fn block_move_steps_one_byte_per_call() {
         assert_eq!(run(&mut c, &mut b), 7);
     }
     assert_eq!(&b.mem[0x7e_0200..0x7e_0203], &[1, 2, 3]);
-    assert_eq!((c.a, c.pc, c.dbr, c.x, c.y), (0xffff, 0x4003, 0x7e, 0x103, 0x203));
+    assert_eq!(
+        (c.a, c.pc, c.dbr, c.x, c.y),
+        (0xffff, 0x4003, 0x7e, 0x103, 0x203)
+    );
 }
 
 #[test]
