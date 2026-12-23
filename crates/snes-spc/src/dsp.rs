@@ -72,6 +72,44 @@ pub struct Voice {
 }
 
 impl Voice {
+    fn state(&mut self, s: &mut dyn snes_state::Stream) {
+        let Voice {
+            env,
+            state,
+            kon_delay,
+            brr_addr,
+            hdr,
+            blk,
+            blk_pos,
+            p1,
+            p2,
+            win,
+            counter,
+            out,
+        } = self;
+        s.i32(env);
+        let mut st = *state as u8;
+        s.u8(&mut st);
+        *state = match st {
+            0 => EnvState::Attack,
+            1 => EnvState::Decay,
+            2 => EnvState::Sustain,
+            _ => EnvState::Release,
+        };
+        s.u8(kon_delay);
+        s.u16(brr_addr);
+        s.u8(hdr);
+        s.i16s(blk);
+        s.usize(blk_pos);
+        s.i32(p1);
+        s.i32(p2);
+        s.i32s(win);
+        s.u32(counter);
+        s.i32(out);
+    }
+}
+
+impl Voice {
     fn new() -> Self {
         Voice {
             env: 0,
@@ -159,6 +197,32 @@ pub struct Dsp {
 impl Default for Dsp {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Dsp {
+    /// Registers and every internal counter, for save states (see `snes-state`).
+    pub fn state(&mut self, s: &mut dyn snes_state::Stream) {
+        let Dsp {
+            regs,
+            voices,
+            counter,
+            noise,
+            kon_pending,
+            echo_offset,
+            echo_length,
+            fir_hist,
+            fir_pos,
+        } = self;
+        s.bytes(regs);
+        voices.iter_mut().for_each(|v| v.state(s));
+        s.u16(counter);
+        s.u16(noise);
+        s.u8(kon_pending);
+        s.u16(echo_offset);
+        s.u16(echo_length);
+        fir_hist.iter_mut().for_each(|h| s.i32s(h));
+        s.usize(fir_pos);
     }
 }
 

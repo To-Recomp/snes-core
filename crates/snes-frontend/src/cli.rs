@@ -6,7 +6,7 @@ use std::path::PathBuf;
 fn usage(prog: &str) -> String {
     format!(
         "usage: {prog} <rom.sfc|rom.smc> [--headless] [--frames N] [--script keys.txt] [--dump-every K] \
-[--dump-from N] [--dump-dir DIR] [--wav FILE] [--stats] [--poke FRAME:ADDR:VAL]... [--no-audio] [--scale N] [--fullscreen] [--window] [--speed X] [--save FILE]\n\
+[--dump-from N] [--dump-dir DIR] [--wav FILE] [--stats] [--poke FRAME:ADDR:VAL]... [--load-state FILE] [--save-state FRAME:FILE] [--no-audio] [--scale N] [--fullscreen] [--window] [--speed X] [--save FILE]\n\
   --speed X       window: emulation speed against real time (1 = real time, 0 = as fast as possible without sound); Tab held = 4x\n\
   --window        open the window even with --script/--frames/--wav/--poke (the script replaces keyboard and pad, --frames closes the window,\n\
                   --wav records what is sent to the sound device)\n\
@@ -14,6 +14,8 @@ fn usage(prog: &str) -> String {
   --verify N      run every instruction on a shadow interpreter too; compare registers and time after each block and the\n\
                   full machine state after every N-th block (needs recompiled code, headless)\n\
   --coverage FILE write the executed instruction starts (addr e m x, first-seen order) to FILE; interpreter only, headless\n\
+  --load-state F  restore a save state (written by --save-state or a session) before frame 1; script and --poke frames count from there (headless)
+  --save-state N:F write a save state after frame N (headless); a state is tied to the ROM, works lifted or --interp, and is a scratch file
   script: one `frame keys_hex` per line (held until the next line); keys B=8000 Y=4000 Select=2000 Start=1000 Up=0800 Down=0400 Left=0200 Right=0100 A=0080 X=0040 L=0020 R=0010\n\
   --poke: write WRAM byte ADDR (hex, 17-bit offset or $7E0000.. address) to VAL (hex) before FRAME runs; cheating to reach game states"
     )
@@ -65,6 +67,12 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
             "--dump-dir" => h.dump_dir = Some(val("--dump-dir")?.into()),
             "--script" => h.script = Some(val("--script")?.into()),
             "--poke" => h.pokes.push(Poke::parse(&val("--poke")?)?),
+            "--load-state" => h.load_state = Some(val("--load-state")?.into()),
+            "--save-state" => {
+                let v = val("--save-state")?;
+                let (n, f) = v.split_once(':').ok_or("--save-state wants FRAME:FILE")?;
+                h.save_state = Some((n.parse().map_err(|_| "bad --save-state frame")?, f.into()));
+            }
             "--wav" => h.wav = Some(val("--wav")?.into()),
             "--stats" => {
                 h.stats = true;
@@ -83,9 +91,15 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
     }
     let rom = rom.ok_or(usage.clone())?;
     if window {
-        if headless || h.dump_dir.is_some() || h.coverage.is_some() || verify > 0 {
+        if headless
+            || h.dump_dir.is_some()
+            || h.coverage.is_some()
+            || h.load_state.is_some()
+            || h.save_state.is_some()
+            || verify > 0
+        {
             return Err(format!(
-                "--window excludes --headless, --dump-dir, --coverage and --verify\n{usage}"
+                "--window excludes --headless, --dump-dir, --coverage, --load-state, --save-state and --verify\n{usage}"
             ));
         }
     } else if h.dump_dir.is_some()
@@ -94,6 +108,8 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
         || frames_given
         || verify > 0
         || h.coverage.is_some()
+        || h.load_state.is_some()
+        || h.save_state.is_some()
     {
         headless = true;
     }

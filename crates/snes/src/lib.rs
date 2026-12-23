@@ -33,6 +33,8 @@ pub mod key {
     pub const R: u16 = 0x0010;
 }
 
+const STATE_MAGIC: &[u8] = b"SNESSTATE1\0";
+
 pub struct Snes {
     pub cpu: Cpu,
     pub bus: SnesBus,
@@ -87,6 +89,28 @@ impl Snes {
         if self.lift.is_some() {
             self.finish_frame_lifted();
         }
+    }
+
+    /// Interpreter-only frame that calls `hook(cpu, bus)` after every instruction: for watching which code writes a
+    /// memory location (debugging aid, same timing as [`Snes::run_frame`] on the interpreter).
+    pub fn run_frame_stepped(&mut self, mut hook: impl FnMut(&Cpu, &SnesBus)) {
+        assert!(
+            self.lift.is_none(),
+            "run_frame_stepped needs an interpreter-only machine"
+        );
+        self.bus.frame_done = false;
+        while !self.bus.frame_done {
+            let t = self.bus.total;
+            self.cpu.step(&mut self.bus);
+            if self.bus.total == t {
+                self.bus.idle();
+            }
+            hook(&self.cpu, &self.bus);
+        }
+        self.bus.sync_spc();
+        let mut out = std::mem::take(&mut self.bus.audio);
+        self.bus.spc.take_audio(&mut out);
+        self.bus.audio = out;
     }
 
     /// `WIDTH` x `HEIGHT` XRGB8888, row 0 = scanline 1.
@@ -179,6 +203,43 @@ impl Snes {
             bus: self.bus.clone(),
             lift: None,
         }
+    }
+
+    /// The whole machine as bytes: CPU, work RAM, PPU memories and registers, sound system, battery RAM, timing,
+    /// DMA and joypads (not the ROM, which the state is tied to by a fingerprint). Take it between frames; it works
+    /// the same on a recompiled and on an interpreted machine, and a state restores into either.
+    pub fn save_state(&mut self) -> Vec<u8> {
+        let mut w = snes_state::Writer::default();
+        w.buf.extend_from_slice(STATE_MAGIC);
+        let mut fp = self.bus.cart.rom_fingerprint();
+        snes_state::Stream::u64(&mut w, &mut fp);
+        self.cpu.state(&mut w);
+        self.bus.state(&mut w);
+        w.buf
+    }
+
+    /// Restore a state written by [`Snes::save_state`] on the same ROM. On error the machine is unchanged.
+    pub fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        let rest = data
+            .strip_prefix(STATE_MAGIC)
+            .ok_or("not a snes-core save state")?;
+        let mut r = snes_state::Reader::new(rest);
+        let mut fp = 0u64;
+        snes_state::Stream::u64(&mut r, &mut fp);
+        if fp != self.bus.cart.rom_fingerprint() {
+            return Err("save state is from another ROM".into());
+        }
+        let (mut cpu, mut bus) = (self.cpu.clone(), self.bus.clone());
+        cpu.state(&mut r);
+        bus.state(&mut r);
+        r.finish()?;
+        if let Some(v) = self.lift.as_mut().and_then(|d| d.verify.as_deref_mut()) {
+            v.shadow_cpu = cpu.clone();
+            v.shadow_bus = bus.clone();
+        }
+        self.cpu = cpu;
+        self.bus = bus;
+        Ok(())
     }
 
     pub fn cpu_state(&self) -> &Cpu {

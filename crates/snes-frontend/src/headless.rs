@@ -18,6 +18,10 @@ pub struct HeadlessOpts {
     pub save_path: Option<PathBuf>,
     /// `--coverage`: write the executed instruction starts here (interpreter only).
     pub coverage: Option<PathBuf>,
+    /// `--load-state`: restore this save state before the first frame (script and poke frames count from there).
+    pub load_state: Option<PathBuf>,
+    /// `--save-state`: write a save state after this frame (1-based) of the run.
+    pub save_state: Option<(u64, PathBuf)>,
 }
 
 /// Write the first `rows` rows of `fb` as an RGB PNG.
@@ -67,6 +71,11 @@ pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u
     if let Some(d) = &o.dump_dir {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
+    if let Some(p) = &o.load_state {
+        let d = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        snes.load_state(&d)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+    }
     o.pokes.sort_by_key(|p| p.frame);
     let mut next_poke = 0;
     let (mut fh, mut ah) = (FNV_INIT, FNV_INIT);
@@ -90,6 +99,12 @@ pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u
                     v.blocks,
                     v.failures.join("\n")
                 ));
+            }
+        }
+        if let Some((at, p)) = &o.save_state {
+            if *at == f {
+                std::fs::write(p, snes.save_state())
+                    .map_err(|e| format!("{}: {e}", p.display()))?;
             }
         }
         let rows = snes.visible_lines();

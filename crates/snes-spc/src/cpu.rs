@@ -39,6 +39,32 @@ pub struct Cpu {
     acc: u8,
 }
 
+impl Cpu {
+    /// Registers, for save states (see `snes-state`).
+    pub fn state(&mut self, s: &mut dyn snes_state::Stream) {
+        let Cpu {
+            a,
+            x,
+            y,
+            sp,
+            pc,
+            psw,
+            halted,
+            op,
+            acc,
+        } = self;
+        s.u8(a);
+        s.u8(x);
+        s.u8(y);
+        s.u8(sp);
+        s.u16(pc);
+        s.u8(psw);
+        s.bool(halted);
+        s.u8(op);
+        s.u8(acc);
+    }
+}
+
 /// Base cycle counts by `[opcode & 15][opcode >> 4]`; taken branches add 2 (see `step`).
 const COLS: [[u8; 16]; 16] = [
     [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 3, 2, 2, 2],

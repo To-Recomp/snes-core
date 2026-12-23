@@ -11,6 +11,8 @@
 //! poke ADDR VAL...       write WRAM bytes (hex; 17-bit offset or $7E0000..)       peek ADDR [LEN]    show WRAM
 //! find HEX...            WRAM offsets of a byte string                              snap NAME / diff NAME   WRAM changes since a snapshot
 //! mark NAME / back NAME  in-memory checkpoint of the whole machine and its log
+//! savestate FILE / loadstate FILE   save state file (scratch; also read by `snes-run --load-state`)
+//! watch N ADDR [LEN]     run N frames stepping instruction by instruction, report the PCs after which WRAM bytes changed
 //! png FILE               screenshot                                                 wav FILE / wavstop   record audio
 //! seen                  distinct display setups seen at frame ends, with first frame
 //! ppu                    display register summary                                   hash   frame/audio hashes so far
@@ -185,7 +187,51 @@ impl Sess {
                     .map(|(i, _)| format!("{i:05x}"))
                     .take(200)
                     .collect();
-                return Ok(hits.join(" "));
+                return Ok(hits.join(" ") + "\n");
+            }
+            "watch" => {
+                // watch FRAMES ADDR [LEN]: report the instruction after which a WRAM byte in the range changed
+                need(2)?;
+                let (n, base) = (a[0].parse::<u64>().map_err(|_| "bad N")?, addr(a[1])?);
+                let len = a.get(2).and_then(|l| l.parse::<usize>().ok()).unwrap_or(1);
+                let mut o = String::new();
+                for _ in 0..n {
+                    self.f += 1;
+                    self.s.set_pad(0, self.keys);
+                    let mut prev: Vec<u8> = (0..len).map(|i| self.s.peek_wram(base + i)).collect();
+                    let f = self.f;
+                    let mut ev = Vec::new();
+                    self.s.run_frame_stepped(|c, b| {
+                        for i in 0..len {
+                            let v = b.wram[(base + i) & 0x1FFFF];
+                            if v != prev[i] {
+                                ev.push(format!(
+                                    "f{f} {:05x}:{:02x}>{v:02x} after pc={:02x}:{:04x} a={:04x} x={:04x} y={:04x}\n",
+                                    base + i, prev[i], c.pbr, c.pc, c.a, c.x, c.y
+                                ));
+                                prev[i] = v;
+                            }
+                        }
+                    });
+                    o += &ev.join("");
+                    self.buf.clear();
+                    self.s.take_audio(&mut self.buf);
+                }
+                return Ok(o);
+            }
+            "savestate" => {
+                need(1)?;
+                std::fs::write(a[0], self.s.save_state()).map_err(|e| e.to_string())?;
+            }
+            "loadstate" => {
+                need(1)?;
+                let d = std::fs::read(a[0]).map_err(|e| e.to_string())?;
+                self.s.load_state(&d)?;
+            }
+            "dump" => {
+                need(1)?;
+                let w: Vec<u8> = (0..0x20000).map(|i| self.s.peek_wram(i)).collect();
+                std::fs::write(a[0], w).map_err(|e| e.to_string())?;
             }
             "snap" => {
                 need(1)?;
@@ -208,7 +254,7 @@ impl Sess {
                         }
                     }
                 }
-                return Ok(format!("{n} bytes changed\n{o}"));
+                return Ok(format!("{n} bytes changed\n{o}\n"));
             }
             "mark" => {
                 need(1)?;
