@@ -224,7 +224,10 @@ pub fn das(psw: &mut u8, a: u8) -> u8 {
 
 impl Cpu {
     pub fn new() -> Self {
-        Cpu { sp: 0xEF, ..Default::default() }
+        Cpu {
+            sp: 0xEF,
+            ..Default::default()
+        }
     }
 
     /// Reset: PC from the reset vector at $FFFE, SP=$EF, PSW cleared.
@@ -246,7 +249,8 @@ impl Cpu {
     }
     #[inline]
     fn stamp<Bs: Bus>(&mut self, bus: &mut Bs) {
-        let c = crate::timing::ACCESS_CYCLE[self.op as usize][(self.acc as usize).min(crate::timing::MAX_ACCESSES - 1)];
+        let c = crate::timing::ACCESS_CYCLE[self.op as usize]
+            [(self.acc as usize).min(crate::timing::MAX_ACCESSES - 1)];
         self.acc += 1;
         bus.timing(c);
     }
@@ -591,7 +595,11 @@ impl Cpu {
             0x3A | 0x1A => {
                 let d = self.fetch(bus);
                 let w = self.dp16(bus, d);
-                let r = if op == 0x3A { w.wrapping_add(1) } else { w.wrapping_sub(1) };
+                let r = if op == 0x3A {
+                    w.wrapping_add(1)
+                } else {
+                    w.wrapping_sub(1)
+                };
                 self.wr(bus, self.dp(d), r as u8);
                 self.wr(bus, self.dp(d.wrapping_add(1)), (r >> 8) as u8);
                 set_nz16(&mut self.psw, r);

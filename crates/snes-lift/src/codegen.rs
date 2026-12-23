@@ -15,7 +15,11 @@ pub fn fn_name(b: &Block) -> String {
 /// instruction in which the frame ended, like the interpreter loop (frame boundaries must fall on the same
 /// instruction, or input and output timing would differ).
 pub fn emit_block(out: &mut String, b: &Block) {
-    let _ = writeln!(out, "pub fn {}(c: &mut Cpu, b: &mut SnesBus) -> u32 {{", fn_name(b));
+    let _ = writeln!(
+        out,
+        "pub fn {}(c: &mut Cpu, b: &mut SnesBus) -> u32 {{",
+        fn_name(b)
+    );
     let n = b.insns.len();
     for (i, ins) in b.insns.iter().enumerate() {
         let _ = writeln!(

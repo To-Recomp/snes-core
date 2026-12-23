@@ -6,8 +6,11 @@ pub mod cart;
 pub mod lift;
 
 pub use bus::SnesBus;
-pub use lift::{ctx_of, BlockEntry, BlockFn, CodeProvider, Coverage, LiftStats, Verify, CTX_E, CTX_M, CTX_X, INT};
 pub use cart::{CartInfo, Cartridge, MapMode, Region};
+pub use lift::{
+    ctx_of, BlockEntry, BlockFn, CodeProvider, Coverage, LiftStats, Verify, CTX_E, CTX_M, CTX_X,
+    INT,
+};
 pub use snes_cpu::Cpu;
 pub use snes_ppu::{HEIGHT, WIDTH};
 pub use snes_spc::SAMPLE_RATE;
@@ -41,7 +44,11 @@ impl Snes {
     /// battery RAM contents, and reset it.
     pub fn new(rom: Vec<u8>, sram: Option<&[u8]>) -> Result<Snes, String> {
         let cart = Cartridge::new(rom, sram)?;
-        let mut s = Snes { cpu: Cpu::new(), bus: SnesBus::new(cart), lift: None };
+        let mut s = Snes {
+            cpu: Cpu::new(),
+            bus: SnesBus::new(cart),
+            lift: None,
+        };
         s.reset();
         Ok(s)
     }
@@ -149,15 +156,29 @@ impl Snes {
     /// WRAM offsets read since [`Snes::enable_wram_read_log`] (and clear the log).
     pub fn take_wram_read_log(&mut self) -> Vec<usize> {
         match self.bus.wram_reads.as_deref_mut() {
-            Some(l) => l.iter_mut().enumerate().filter_map(|(i, f)| std::mem::take(f).then_some(i)).collect(),
+            Some(l) => l
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(i, f)| std::mem::take(f).then_some(i))
+                .collect(),
             None => Vec::new(),
         }
+    }
+
+    /// The sound CPU and DSP state as a `.spc` file (see `snes_spc::spcfile`).
+    pub fn export_spc(&mut self) -> Vec<u8> {
+        self.bus.sync_spc();
+        snes_spc::spcfile::export(&self.bus.spc)
     }
 
     /// An interpreter-only copy of the machine (no recompiled code, no verification): for what-if experiments
     /// such as poking a flag and re-running a few frames.
     pub fn fork(&self) -> Snes {
-        Snes { cpu: self.cpu.clone(), bus: self.bus.clone(), lift: None }
+        Snes {
+            cpu: self.cpu.clone(),
+            bus: self.bus.clone(),
+            lift: None,
+        }
     }
 
     pub fn cpu_state(&self) -> &Cpu {

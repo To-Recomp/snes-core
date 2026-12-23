@@ -27,18 +27,33 @@ fn run(s: &mut Snes, frames: usize) {
         let mut out = Vec::new();
         s.take_audio(&mut out);
         if let Some(v) = s.verify_report() {
-            assert!(v.ok(), "verify failed at frame {f}:\n{}", v.failures.join("\n"));
+            assert!(
+                v.ok(),
+                "verify failed at frame {f}:\n{}",
+                v.failures.join("\n")
+            );
         }
     }
 }
 
 fn same(a: &Snes, b: &Snes, what: &str) {
     let (x, y) = (&a.cpu, &b.cpu);
-    assert_eq!((x.pc, x.s, x.p, x.a, x.x, x.y, x.dbr, x.d, x.pbr, x.e), (y.pc, y.s, y.p, y.a, y.x, y.y, y.dbr, y.d, y.pbr, y.e), "{what}: cpu");
-    assert_eq!((x.stopped, x.waiting, x.irq_inhibit), (y.stopped, y.waiting, y.irq_inhibit), "{what}: cpu flags");
+    assert_eq!(
+        (x.pc, x.s, x.p, x.a, x.x, x.y, x.dbr, x.d, x.pbr, x.e),
+        (y.pc, y.s, y.p, y.a, y.x, y.y, y.dbr, y.d, y.pbr, y.e),
+        "{what}: cpu"
+    );
+    assert_eq!(
+        (x.stopped, x.waiting, x.irq_inhibit),
+        (y.stopped, y.waiting, y.irq_inhibit),
+        "{what}: cpu flags"
+    );
     let d = a.bus.diff(&b.bus);
     assert!(d.is_empty(), "{what}: {d:?}");
-    assert!(a.bus.output_diff(&b.bus).is_empty() || a.fb() == b.fb(), "{what}: output");
+    assert!(
+        a.bus.output_diff(&b.bus).is_empty() || a.fb() == b.fb(),
+        "{what}: output"
+    );
     assert_eq!(a.fb(), b.fb(), "{what}: frame buffer");
 }
 
@@ -49,19 +64,34 @@ fn synthetic_program_is_identical_interpreted_lifted_and_verified() {
     run(&mut interp, frames);
     // The program really does what the test claims: interrupts, DMA, math and the indirect jump all ran.
     let w = |s: &Snes, o: usize| s.peek_wram(o) as u16 | (s.peek_wram(o + 1) as u16) << 8;
-    assert!(w(&interp, 0x14) >= frames as u16 - 2, "NMI count {}", w(&interp, 0x14));
-    assert!(interp.peek_wram(0x26) > 5, "IRQ count {}", interp.peek_wram(0x26));
+    assert!(
+        w(&interp, 0x14) >= frames as u16 - 2,
+        "NMI count {}",
+        w(&interp, 0x14)
+    );
+    assert!(
+        interp.peek_wram(0x26) > 5,
+        "IRQ count {}",
+        interp.peek_wram(0x26)
+    );
     assert_ne!(w(&interp, 0x10), 0, "counter");
     assert_ne!(w(&interp, 0x1E), 0, "ran the indirect-jump target");
     assert_eq!(interp.peek_wram(0x22) | 0, interp.peek_wram(0x22));
-    assert_ne!(interp.peek_wram(0x1C) | interp.peek_wram(0x1D), 0, "hardware multiplier result");
+    assert_ne!(
+        interp.peek_wram(0x1C) | interp.peek_wram(0x1D),
+        0,
+        "hardware multiplier result"
+    );
     assert_ne!(w(&interp, 0x24), 0, "JSL subroutine ran");
 
     let mut lifted = machine(true, None);
     run(&mut lifted, frames);
     same(&interp, &lifted, "interp vs lifted");
     let st = lifted.lift_stats().unwrap().clone();
-    assert!(st.blocks_usable >= 10 && st.blocks_usable == st.blocks_offered, "{st:?}");
+    assert!(
+        st.blocks_usable >= 10 && st.blocks_usable == st.blocks_offered,
+        "{st:?}"
+    );
     assert!(st.lifted_ratio() > 0.95, "{st:?}");
     assert!(st.aborted > 0, "no interrupt landed inside a block: {st:?}");
 
@@ -99,7 +129,13 @@ fn verify_catches_a_wrong_block() {
         1
     }
     struct P;
-    static BLOCKS: [BlockEntry; 1] = [BlockEntry { addr: 0x8000, ctx: snes::CTX_E, len: 1, n: 1, f: bad }];
+    static BLOCKS: [BlockEntry; 1] = [BlockEntry {
+        addr: 0x8000,
+        ctx: snes::CTX_E,
+        len: 1,
+        n: 1,
+        f: bad,
+    }];
     impl CodeProvider for P {
         fn blocks(&self) -> &[BlockEntry] {
             &BLOCKS
@@ -127,12 +163,21 @@ fn coverage_lists_executed_starts_in_first_seen_order_and_counts_lifted_code() {
     // Coverage runs interpret everything: no block ran, but the simulated dispatcher knows which instructions the
     // lifted blocks would have covered.
     assert_eq!(s.lift_stats().unwrap().blocks_run, 0);
-    assert_eq!(c.order[0], (0x8000, snes::CTX_E), "first executed instruction is the reset code, in emulation mode");
+    assert_eq!(
+        c.order[0],
+        (0x8000, snes::CTX_E),
+        "first executed instruction is the reset code, in emulation mode"
+    );
     assert_eq!(c.order[1], (0x8001, snes::CTX_E));
     assert!(c.order.windows(2).all(|w| w[0] != w[1]));
     let distinct: std::collections::HashSet<_> = c.order.iter().collect();
     assert_eq!(distinct.len(), c.order.len());
-    assert!(c.total > 1000 && c.lifted as f64 / c.total as f64 > 0.9, "{} of {}", c.lifted, c.total);
+    assert!(
+        c.total > 1000 && c.lifted as f64 / c.total as f64 > 0.9,
+        "{} of {}",
+        c.lifted,
+        c.total
+    );
     let text = c.to_text();
     assert!(text.lines().any(|l| l == "008000 1 0 0"));
     // Every executed start of this ROM is inside lifted code, so the harvest has nothing to add.
@@ -140,7 +185,10 @@ fn coverage_lists_executed_starts_in_first_seen_order_and_counts_lifted_code() {
     let cart = snes::Cartridge::new(rom, None).unwrap();
     let base: Vec<_> = seeds
         .iter()
-        .map(|&(addr, _, m, x)| snes_lift::Seed { addr, ctx: (m as u8) * snes::CTX_M | (x as u8) * snes::CTX_X })
+        .map(|&(addr, _, m, x)| snes_lift::Seed {
+            addr,
+            ctx: (m as u8) * snes::CTX_M | (x as u8) * snes::CTX_X,
+        })
         .chain(snes_lift::seeds::vector_seeds(&cart))
         .collect();
     let executed = snes_lift::seeds::parse_coverage(&text).unwrap();
@@ -148,5 +196,8 @@ fn coverage_lists_executed_starts_in_first_seen_order_and_counts_lifted_code() {
     // Without the indirect-jump seed the harvest finds exactly that entry point.
     let without: Vec<_> = snes_lift::seeds::vector_seeds(&cart);
     let found = snes_lift::seeds::harvest(&cart, &without, &executed);
-    assert!(found.iter().any(|s| s.addr == seeds[0].0 as u32), "{found:?}");
+    assert!(
+        found.iter().any(|s| s.addr == seeds[0].0 as u32),
+        "{found:?}"
+    );
 }

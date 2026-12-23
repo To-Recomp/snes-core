@@ -74,7 +74,10 @@ impl Discovery {
         let mut s = HashSet::new();
         for b in &self.blocks {
             for i in &b.insns {
-                s.insert(Seed { addr: i.addr, ctx: i.ctx });
+                s.insert(Seed {
+                    addr: i.addr,
+                    ctx: i.ctx,
+                });
             }
         }
         s
@@ -127,7 +130,11 @@ fn bank_add(addr: u32, delta: i32) -> u32 {
 fn next_state(op: u8, operand: u8, ctx: u8, php: u8) -> Option<(u8, u8)> {
     let base = ctx & (CTX_E | CTX_M | CTX_X);
     let e = base & CTX_E != 0;
-    let mut php_out = if op != 0x08 && touches_stack(op) { 0 } else { php };
+    let mut php_out = if op != 0x08 && touches_stack(op) {
+        0
+    } else {
+        php
+    };
     let c = match op {
         0xC2 if !e => {
             let mut c = base;
@@ -195,7 +202,11 @@ pub fn discover(cart: &Cartridge, seeds: &[Seed]) -> Discovery {
         }
     }
     for s in seeds {
-        add_leader((s.addr & 0xFF_FFFF, norm(s.ctx), 0), &mut leaders, &mut work);
+        add_leader(
+            (s.addr & 0xFF_FFFF, norm(s.ctx), 0),
+            &mut leaders,
+            &mut work,
+        );
     }
 
     let mut fall_in: HashMap<Key, u32> = HashMap::new();
@@ -232,7 +243,12 @@ pub fn discover(cart: &Cartridge, seeds: &[Seed]) -> Discovery {
             let fl = flow(op);
             let next = addr + l as u32;
             let base = ctx & (CTX_E | CTX_M | CTX_X);
-            let mut node = Node { op, len: l, operands, fall: None };
+            let mut node = Node {
+                op,
+                len: l,
+                operands,
+                fall: None,
+            };
             match fl {
                 Flow::Next => {
                     if let Some((nc, np)) = next_state(op, operands[0], ctx, php) {
@@ -261,7 +277,8 @@ pub fn discover(cart: &Cartridge, seeds: &[Seed]) -> Discovery {
                     }
                 }
                 Flow::Jml | Flow::Jsl => {
-                    let t = operands[0] as u32 | (operands[1] as u32) << 8 | (operands[2] as u32) << 16;
+                    let t =
+                        operands[0] as u32 | (operands[1] as u32) << 8 | (operands[2] as u32) << 16;
                     add_leader((t, base, 0), &mut leaders, &mut work);
                     if fl == Flow::Jsl {
                         add_leader((next, base, 0), &mut leaders, &mut work);
@@ -296,7 +313,11 @@ pub fn discover(cart: &Cartridge, seeds: &[Seed]) -> Discovery {
     }
 
     // Phase 2: cut blocks.
-    let mut queue: Vec<Key> = leaders.iter().copied().filter(|k| nodes.contains_key(k)).collect();
+    let mut queue: Vec<Key> = leaders
+        .iter()
+        .copied()
+        .filter(|k| nodes.contains_key(k))
+        .collect();
     queue.sort();
     queue.reverse();
     let mut done: HashSet<Key> = HashSet::new();
@@ -312,7 +333,13 @@ pub fn discover(cart: &Cartridge, seeds: &[Seed]) -> Discovery {
             if fl == Flow::Barrier {
                 break;
             }
-            insns.push(Insn { addr: key.0, op: n.op, operands: n.operands, len: n.len, ctx: key.1 & 7 });
+            insns.push(Insn {
+                addr: key.0,
+                op: n.op,
+                operands: n.operands,
+                len: n.len,
+                ctx: key.1 & 7,
+            });
             if fl != Flow::Next {
                 break;
             }
@@ -329,8 +356,18 @@ pub fn discover(cart: &Cartridge, seeds: &[Seed]) -> Discovery {
             key = nk;
         }
         if !insns.is_empty() {
-            blocks.insert((start.0, start.1 & 7), Block { addr: start.0, ctx: start.1 & 7, insns });
+            blocks.insert(
+                (start.0, start.1 & 7),
+                Block {
+                    addr: start.0,
+                    ctx: start.1 & 7,
+                    insns,
+                },
+            );
         }
     }
-    Discovery { blocks: blocks.into_values().collect(), dead_seeds: dead }
+    Discovery {
+        blocks: blocks.into_values().collect(),
+        dead_seeds: dead,
+    }
 }

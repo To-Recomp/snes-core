@@ -13,7 +13,11 @@ struct Line {
 
 impl Line {
     const fn new() -> Self {
-        Line { color: [0; 512], pri: [0; 512], hi: false }
+        Line {
+            color: [0; 512],
+            pri: [0; 512],
+            hi: false,
+        }
     }
 }
 
@@ -26,16 +30,68 @@ struct Pick {
 }
 
 /// Front-to-back (layer, priority) lists. Layers: 0-3 BG, 4 OBJ.
-const ORD_M0: &[(u8, u8)] = &[(4, 3), (0, 1), (1, 1), (4, 2), (0, 0), (1, 0), (4, 1), (2, 1), (3, 1), (4, 0), (2, 0), (3, 0)];
-const ORD_M1: &[(u8, u8)] = &[(4, 3), (0, 1), (1, 1), (4, 2), (0, 0), (1, 0), (4, 1), (2, 1), (4, 0), (2, 0)];
-const ORD_M1_BG3: &[(u8, u8)] = &[(2, 1), (4, 3), (0, 1), (1, 1), (4, 2), (0, 0), (1, 0), (4, 1), (4, 0), (2, 0)];
-const ORD_M2: &[(u8, u8)] = &[(4, 3), (0, 1), (4, 2), (1, 1), (4, 1), (0, 0), (4, 0), (1, 0)];
+const ORD_M0: &[(u8, u8)] = &[
+    (4, 3),
+    (0, 1),
+    (1, 1),
+    (4, 2),
+    (0, 0),
+    (1, 0),
+    (4, 1),
+    (2, 1),
+    (3, 1),
+    (4, 0),
+    (2, 0),
+    (3, 0),
+];
+const ORD_M1: &[(u8, u8)] = &[
+    (4, 3),
+    (0, 1),
+    (1, 1),
+    (4, 2),
+    (0, 0),
+    (1, 0),
+    (4, 1),
+    (2, 1),
+    (4, 0),
+    (2, 0),
+];
+const ORD_M1_BG3: &[(u8, u8)] = &[
+    (2, 1),
+    (4, 3),
+    (0, 1),
+    (1, 1),
+    (4, 2),
+    (0, 0),
+    (1, 0),
+    (4, 1),
+    (4, 0),
+    (2, 0),
+];
+const ORD_M2: &[(u8, u8)] = &[
+    (4, 3),
+    (0, 1),
+    (4, 2),
+    (1, 1),
+    (4, 1),
+    (0, 0),
+    (4, 0),
+    (1, 0),
+];
 const ORD_M6: &[(u8, u8)] = &[(4, 3), (0, 1), (4, 2), (4, 1), (0, 0), (4, 0)];
 const ORD_M7: &[(u8, u8)] = &[(4, 3), (4, 2), (4, 1), (0, 0), (4, 0)];
 const ORD_M7X: &[(u8, u8)] = &[(4, 3), (4, 2), (1, 1), (4, 1), (0, 0), (4, 0), (1, 0)];
 
 /// Bits per pixel of each BG in modes 0-6 (0 = BG absent).
-const BPP: [[u8; 4]; 7] = [[2, 2, 2, 2], [4, 4, 2, 0], [4, 4, 0, 0], [8, 4, 0, 0], [8, 2, 0, 0], [4, 2, 0, 0], [4, 0, 0, 0]];
+const BPP: [[u8; 4]; 7] = [
+    [2, 2, 2, 2],
+    [4, 4, 2, 0],
+    [4, 4, 0, 0],
+    [8, 4, 0, 0],
+    [8, 2, 0, 0],
+    [4, 2, 0, 0],
+    [4, 0, 0, 0],
+];
 
 /// OBJ (small w, small h, large w, large h) per OBSEL size field.
 const OBJ_SIZES: [(u8, u8, u8, u8); 8] = [
@@ -50,7 +106,11 @@ const OBJ_SIZES: [(u8, u8, u8, u8); 8] = [
 ];
 
 fn unpack_pick(v: u32) -> Pick {
-    Pick { layer: (v >> 16 & 7) as u8, color: v as u16, math: v >> 20 & 1 != 0 }
+    Pick {
+        layer: (v >> 16 & 7) as u8,
+        color: v as u16,
+        math: v >> 20 & 1 != 0,
+    }
 }
 
 /// `SPREAD[b]`: bit `j` of `b` moved to bit 0 of byte lane `j` (bitplane byte to eight pixel lanes).
@@ -123,7 +183,13 @@ impl Ppu {
         let wide = hires_bg || self.setini & 8 != 0;
         let need = self.tm | self.ts;
 
-        let mut lines = [Line::new(), Line::new(), Line::new(), Line::new(), Line::new()];
+        let mut lines = [
+            Line::new(),
+            Line::new(),
+            Line::new(),
+            Line::new(),
+            Line::new(),
+        ];
         if mode == 7 {
             self.render_mode7(y, need, &mut lines);
         } else {
@@ -210,29 +276,51 @@ impl Ppu {
 
         let bright = (self.inidisp & 15) as usize;
         let lut = &CH_LUT[bright];
-        let fixed = (self.fixed[0] as u16) | (self.fixed[1] as u16) << 5 | (self.fixed[2] as u16) << 10;
+        let fixed =
+            (self.fixed[0] as u16) | (self.fixed[1] as u16) << 5 | (self.fixed[2] as u16) << 10;
         let math = self.cgadsub & 0x3F != 0;
         let math_layers = self.cgadsub & 0x3F;
         let use_sub = self.cgwsel & 2 != 0;
         let color_at = |c: usize| -> u16 {
             let x = if wide { c >> 1 } else { c };
             // In hi-res output the odd (right) column is the main screen, the even (left) column the subscreen.
-            let (m_en, s_en) = if wide && c & 1 == 0 { (sub_en[x], main_en[x]) } else { (main_en[x], sub_en[x]) };
+            let (m_en, s_en) = if wide && c & 1 == 0 {
+                (sub_en[x], main_en[x])
+            } else {
+                (main_en[x], sub_en[x])
+            };
             let main = self.pick(ord, &lines, c, x, m_en, fixed, false);
-            if !math || self.math_prevented(win[5][x]) || !main.math || math_layers & (1 << main.layer) == 0 {
+            if !math
+                || self.math_prevented(win[5][x])
+                || !main.math
+                || math_layers & (1 << main.layer) == 0
+            {
                 return self.blend_none(main, win[5][x]);
             }
             // Color math applies to this pixel: only now is the subscreen needed.
-            let sub = if use_sub { self.pick(ord, &lines, c, x, s_en, fixed, true) } else { Pick { layer: 5, color: fixed, math: true } };
+            let sub = if use_sub {
+                self.pick(ord, &lines, c, x, s_en, fixed, true)
+            } else {
+                Pick {
+                    layer: 5,
+                    color: fixed,
+                    math: true,
+                }
+            };
             self.blend(main, sub, win[5][x], fixed)
         };
         let chan = |col: u16| -> [u32; 3] {
-            [lut[(col & 31) as usize] as u32, lut[((col >> 5) & 31) as usize] as u32, lut[((col >> 10) & 31) as usize] as u32]
+            [
+                lut[(col & 31) as usize] as u32,
+                lut[((col >> 5) & 31) as usize] as u32,
+                lut[((col >> 10) & 31) as usize] as u32,
+            ]
         };
         if wide {
             for x in 0..256 {
                 let (a, b) = (chan(color_at(2 * x)), chan(color_at(2 * x + 1)));
-                out[x] = (((a[0] + b[0]) / 2) << 16) | (((a[1] + b[1]) / 2) << 8) | ((a[2] + b[2]) / 2);
+                out[x] =
+                    (((a[0] + b[0]) / 2) << 16) | (((a[1] + b[1]) / 2) << 8) | ((a[2] + b[2]) / 2);
             }
         } else {
             // Normal width: composite whole layers over the line (vectorizable), then color math per pixel.
@@ -245,10 +333,22 @@ impl Ppu {
             for x in 0..256 {
                 let main = unpack_pick(pm[x]);
                 let in_cwin = win[5][x];
-                let col = if !math || self.math_prevented(in_cwin) || !main.math || math_layers & (1 << main.layer) == 0 {
+                let col = if !math
+                    || self.math_prevented(in_cwin)
+                    || !main.math
+                    || math_layers & (1 << main.layer) == 0
+                {
                     self.blend_none(main, in_cwin)
                 } else {
-                    let sub = if use_sub { unpack_pick(ps[x]) } else { Pick { layer: 5, color: fixed, math: true } };
+                    let sub = if use_sub {
+                        unpack_pick(ps[x])
+                    } else {
+                        Pick {
+                            layer: 5,
+                            color: fixed,
+                            math: true,
+                        }
+                    };
                     self.blend(main, sub, in_cwin, fixed)
                 };
                 let p = chan(col);
@@ -259,7 +359,14 @@ impl Ppu {
 
     /// Topmost enabled opaque pixel of every column (normal-width lines), packed as `color | layer << 16 | math << 20`;
     /// `backdrop` where nothing is drawn. Back to front, so the same winner as [`Ppu::pick`] walking front to back.
-    fn composite(&self, ord: &[(u8, u8)], lines: &[Line; 5], en: &[u8; 256], backdrop: u16, out: &mut [u32; 256]) {
+    fn composite(
+        &self,
+        ord: &[(u8, u8)],
+        lines: &[Line; 5],
+        en: &[u8; 256],
+        backdrop: u16,
+        out: &mut [u32; 256],
+    ) {
         out.fill(backdrop as u32 | 5 << 16 | 1 << 20);
         for &(l, p) in ord.iter().rev() {
             let line = &lines[l as usize];
@@ -273,7 +380,16 @@ impl Ppu {
         }
     }
 
-    fn pick(&self, order: &[(u8, u8)], lines: &[Line; 5], c: usize, x: usize, en: u8, fixed: u16, sub: bool) -> Pick {
+    fn pick(
+        &self,
+        order: &[(u8, u8)],
+        lines: &[Line; 5],
+        c: usize,
+        x: usize,
+        en: u8,
+        fixed: u16,
+        sub: bool,
+    ) -> Pick {
         for &(l, p) in order {
             if en & (1 << l) == 0 {
                 continue;
@@ -281,10 +397,18 @@ impl Ppu {
             let line = &lines[l as usize];
             let i = if line.hi { c } else { x };
             if line.pri[i] & 0x7F == p + 1 {
-                return Pick { layer: l, color: line.color[i], math: l != 4 || line.pri[i] & 0x80 != 0 };
+                return Pick {
+                    layer: l,
+                    color: line.color[i],
+                    math: l != 4 || line.pri[i] & 0x80 != 0,
+                };
             }
         }
-        Pick { layer: 5, color: if sub { fixed } else { self.cgram[0] }, math: true }
+        Pick {
+            layer: 5,
+            color: if sub { fixed } else { self.cgram[0] },
+            math: true,
+        }
     }
 
     fn blend_none(&self, main: Pick, in_cwin: bool) -> u16 {
@@ -315,13 +439,21 @@ impl Ppu {
     }
 
     fn blend(&self, main: Pick, sub: Pick, in_cwin: bool, fixed: u16) -> u16 {
-        let m = if self.clip_black(in_cwin) { 0 } else { main.color };
+        let m = if self.clip_black(in_cwin) {
+            0
+        } else {
+            main.color
+        };
         let prevent = self.math_prevented(in_cwin);
         if prevent || !main.math || self.cgadsub & (1 << main.layer) == 0 {
             return m;
         }
         let use_sub = self.cgwsel & 2 != 0;
-        let (s, halve_ok) = if use_sub { (sub.color, sub.layer != 5) } else { (fixed, true) };
+        let (s, halve_ok) = if use_sub {
+            (sub.color, sub.layer != 5)
+        } else {
+            (fixed, true)
+        };
         let halve = self.cgadsub & 0x40 != 0 && halve_ok;
         let subtract = self.cgadsub & 0x80 != 0;
         let mut r = 0u16;
@@ -418,10 +550,18 @@ impl Ppu {
         let big = self.bgmode & (0x10 << bg) != 0;
         let tw = if hires || big { 16 } else { 8 };
         let th = if big { 16 } else { 8 };
-        let mos = if self.mosaic & (1 << bg) != 0 { (self.mosaic >> 4) as usize + 1 } else { 1 };
+        let mos = if self.mosaic & (1 << bg) != 0 {
+            (self.mosaic >> 4) as usize + 1
+        } else {
+            1
+        };
         let yi = y as usize;
         let ym = yi - (yi - 1) % mos;
-        let yv = if self.setini & 1 != 0 && hires { ym * 2 + self.field as usize } else { ym };
+        let yv = if self.setini & 1 != 0 && hires {
+            ym * 2 + self.field as usize
+        } else {
+            ym
+        };
         let opt = (mode == 2 || mode == 4 || mode == 6) && bg < 2;
         let hof = self.hofs[bg] as usize;
         let vof = self.vofs[bg] as usize;
@@ -432,7 +572,21 @@ impl Ppu {
             // No offset-per-tile, no mosaic: whole 8-pixel tile rows at a time.
             let hs = if hires { hof * 2 } else { hof };
             let py = yv + vof;
-            let g = BgGeom { mode, bg, bpp, cols, chr, base, size, tw, th, hs, ty: py / th, iy0: py % th, direct };
+            let g = BgGeom {
+                mode,
+                bg,
+                bpp,
+                cols,
+                chr,
+                base,
+                size,
+                tw,
+                th,
+                hs,
+                ty: py / th,
+                iy0: py % th,
+                direct,
+            };
             match bpp {
                 2 => self.render_bg_rows::<1>(&g, line),
                 4 => self.render_bg_rows::<2>(&g, line),
@@ -459,7 +613,10 @@ impl Ppu {
                             (e, 0)
                         }
                     } else {
-                        (self.map_entry(obase, osc, col, rowo), self.map_entry(obase, osc, col, rowo + 1))
+                        (
+                            self.map_entry(obase, osc, col, rowo),
+                            self.map_entry(obase, osc, col, rowo + 1),
+                        )
                     };
                     if he & bit != 0 {
                         h = (he as usize & 0x3F8) | (hof & 7);
@@ -516,7 +673,11 @@ impl Ppu {
             let ix = px & (g.tw - 1);
             let e = self.map_entry(g.base, g.size, px / g.tw, g.ty) as usize;
             let hflip = e & 0x4000 != 0;
-            let iy = if e & 0x8000 != 0 { g.th - 1 - g.iy0 } else { g.iy0 };
+            let iy = if e & 0x8000 != 0 {
+                g.th - 1 - g.iy0
+            } else {
+                g.iy0
+            };
             let ixf = if hflip { g.tw - 1 - ix } else { ix };
             let chr_n = ((e & 0x3FF) + (ixf >> 3) + ((iy >> 3) << 4)) & 0x3FF;
             let a = g.chr + chr_n * NP * 8 + (iy & 7);
@@ -546,7 +707,11 @@ impl Ppu {
                 if p == 0 {
                     line.pri[c + j] = 0;
                 } else {
-                    line.color[c + j] = if g.direct { direct_color(p as u8, pal as u8) } else { self.cgram[(pbase + p) & 255] };
+                    line.color[c + j] = if g.direct {
+                        direct_color(p as u8, pal as u8)
+                    } else {
+                        self.cgram[(pbase + p) & 255]
+                    };
                     line.pri[c + j] = pri;
                 }
             }
@@ -567,7 +732,13 @@ impl Ppu {
         let d = self.m7d as i16 as i32;
         let cx = sign13(self.m7x);
         let cy = sign13(self.m7y);
-        let clip = |v: i32| if v & 0x2000 != 0 { v | !0x3FF } else { v & 0x3FF };
+        let clip = |v: i32| {
+            if v & 0x2000 != 0 {
+                v | !0x3FF
+            } else {
+                v & 0x3FF
+            }
+        };
         let hx = clip(sign13(self.m7hofs) - cx);
         let vy = clip(sign13(self.m7vofs) - cy);
         let hflip = self.m7sel & 1 != 0;
@@ -575,7 +746,13 @@ impl Ppu {
         let outside = self.m7sel >> 6;
         let direct = self.cgwsel & 1 != 0;
 
-        let mos_size = |bg: usize| if self.mosaic & (1 << bg) != 0 { (self.mosaic >> 4) as i32 + 1 } else { 1 };
+        let mos_size = |bg: usize| {
+            if self.mosaic & (1 << bg) != 0 {
+                (self.mosaic >> 4) as i32 + 1
+            } else {
+                1
+            }
+        };
         for (bg, want) in [(0usize, want1), (1usize, want2)] {
             if !want {
                 continue;
@@ -602,14 +779,19 @@ impl Ppu {
                         ty &= 0x3FF;
                         self.vram[((ty >> 3) * 128 + (tx >> 3)) as usize & 0x7FFF] as usize & 0xFF
                     };
-                    (self.vram[(tile * 64 + (ty as usize & 7) * 8 + (tx as usize & 7)) & 0x7FFF] >> 8) as u8
+                    (self.vram[(tile * 64 + (ty as usize & 7) * 8 + (tx as usize & 7)) & 0x7FFF]
+                        >> 8) as u8
                 };
                 let i = x as usize;
                 if bg == 0 {
                     if texel == 0 {
                         line.pri[i] = 0;
                     } else {
-                        line.color[i] = if direct { direct_color(texel, 0) } else { self.cgram[texel as usize] };
+                        line.color[i] = if direct {
+                            direct_color(texel, 0)
+                        } else {
+                            self.cgram[texel as usize]
+                        };
                         line.pri[i] = 1;
                     }
                 } else {
@@ -633,7 +815,11 @@ impl Ppu {
         let (sw, sh, lw, lh) = OBJ_SIZES[(self.obsel >> 5) as usize];
         let name_base = ((self.obsel & 7) as usize) << 13;
         let name_gap = (((self.obsel >> 3) & 3) as usize + 1) << 12;
-        let first = if self.oam_rotate { (self.oam_reload >> 1) as usize & 0x7F } else { 0 };
+        let first = if self.oam_rotate {
+            (self.oam_reload >> 1) as usize & 0x7F
+        } else {
+            0
+        };
 
         let mut found = [(0usize, 0i32, 0u8, 0u8); 32];
         let mut nfound = 0;
@@ -665,7 +851,11 @@ impl Ppu {
             let attr = self.oam[i * 4 + 3];
             let hflip = attr & 0x40 != 0;
             let vflip = attr & 0x80 != 0;
-            let row = if vflip { h as usize - 1 - row as usize } else { row as usize };
+            let row = if vflip {
+                h as usize - 1 - row as usize
+            } else {
+                row as usize
+            };
             let tiles_w = (w / 8) as usize;
             let table = name_base + if attr & 1 != 0 { name_gap } else { 0 };
             let pal = 128 + ((attr >> 1) & 7) as usize * 16;
@@ -695,7 +885,10 @@ impl Ppu {
                         continue;
                     }
                     let bit = if hflip { px } else { 7 - px };
-                    let p = ((w0 >> bit) & 1) | (((w0 >> (8 + bit)) & 1) << 1) | (((w1 >> bit) & 1) << 2) | (((w1 >> (8 + bit)) & 1) << 3);
+                    let p = ((w0 >> bit) & 1)
+                        | (((w0 >> (8 + bit)) & 1) << 1)
+                        | (((w1 >> bit) & 1) << 2)
+                        | (((w1 >> (8 + bit)) & 1) << 3);
                     let o = sxp as usize;
                     if p == 0 || line.pri[o] != 0 {
                         continue;

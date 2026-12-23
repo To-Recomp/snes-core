@@ -18,11 +18,16 @@ fn flag(t: &str) -> Result<Vec<bool>, String> {
 fn parse_line(l: &str) -> Result<Vec<Seed>, String> {
     let mut it = l.split_whitespace();
     let a = it.next().ok_or("empty")?;
-    let addr = u32::from_str_radix(a.trim_start_matches('$').trim_start_matches("0x"), 16).map_err(|_| format!("bad address `{a}`"))?;
+    let addr = u32::from_str_radix(a.trim_start_matches('$').trim_start_matches("0x"), 16)
+        .map_err(|_| format!("bad address `{a}`"))?;
     if addr > 0xFF_FFFF {
         return Err(format!("address {a} beyond 24 bits"));
     }
-    let (e, m, x) = (it.next().ok_or("missing e")?, it.next().ok_or("missing m")?, it.next().ok_or("missing x")?);
+    let (e, m, x) = (
+        it.next().ok_or("missing e")?,
+        it.next().ok_or("missing m")?,
+        it.next().ok_or("missing x")?,
+    );
     let mut out = Vec::new();
     for e in flag(e)? {
         if e {
@@ -31,7 +36,10 @@ fn parse_line(l: &str) -> Result<Vec<Seed>, String> {
         }
         for m in flag(m)? {
             for x in flag(x)? {
-                out.push(Seed { addr, ctx: (m as u8) * CTX_M | (x as u8) * CTX_X });
+                out.push(Seed {
+                    addr,
+                    ctx: (m as u8) * CTX_M | (x as u8) * CTX_X,
+                });
             }
         }
     }
@@ -59,7 +67,14 @@ pub fn seeds_to_text(seeds: &[Seed]) -> String {
     v.dedup();
     for x in v {
         let e = x.ctx & CTX_E != 0;
-        let _ = writeln!(s, "{:06x} {} {} {}", x.addr, e as u8, (x.ctx & CTX_M != 0) as u8, (x.ctx & CTX_X != 0) as u8);
+        let _ = writeln!(
+            s,
+            "{:06x} {} {} {}",
+            x.addr,
+            e as u8,
+            (x.ctx & CTX_M != 0) as u8,
+            (x.ctx & CTX_X != 0) as u8
+        );
     }
     s
 }
@@ -75,7 +90,10 @@ pub fn vector_seeds(cart: &Cartridge) -> Vec<Seed> {
     let mut v = Vec::new();
     for a in [0xFFFC, 0xFFFA, 0xFFFE, 0xFFF4, 0xFFF8] {
         if let Some(t) = rd(a) {
-            v.push(Seed { addr: t, ctx: CTX_E });
+            v.push(Seed {
+                addr: t,
+                ctx: CTX_E,
+            });
         }
     }
     for a in [0xFFE4, 0xFFE6, 0xFFE8, 0xFFEA, 0xFFEE] {
@@ -114,10 +132,17 @@ pub fn harvest(cart: &Cartridge, seeds: &[Seed], executed: &[Seed]) -> Vec<Seed>
                 new.push(*s);
             }
             let op = cart.rom()[cart.rom_offset(s.addr).unwrap() as usize];
-            let (mw, xw) = if s.ctx & CTX_E != 0 { (false, false) } else { (s.ctx & CTX_M != 0, s.ctx & CTX_X != 0) };
+            let (mw, xw) = if s.ctx & CTX_E != 0 {
+                (false, false)
+            } else {
+                (s.ctx & CTX_M != 0, s.ctx & CTX_X != 0)
+            };
             // The following instruction usually keeps the context; REP/SEP style changes just make the next
             // instruction a run head, which is harmless.
-            prev_end = Some(((s.addr & 0xFF_0000) | (s.addr as u16).wrapping_add(len(op, mw, xw) as u16) as u32, s.ctx));
+            prev_end = Some((
+                (s.addr & 0xFF_0000) | (s.addr as u16).wrapping_add(len(op, mw, xw) as u16) as u32,
+                s.ctx,
+            ));
         }
         if new.is_empty() {
             break;
@@ -141,9 +166,27 @@ mod tests {
     fn parse_and_expand() {
         let s = parse_seeds("# c\n008000 1 0 0\nc20010 0 * 1 # tail\nmiss 000000 0 0 0\n").unwrap();
         assert_eq!(s.len(), 3);
-        assert_eq!(s[0], Seed { addr: 0x8000, ctx: CTX_E });
-        assert_eq!(s[1], Seed { addr: 0xC20010, ctx: CTX_X });
-        assert_eq!(s[2], Seed { addr: 0xC20010, ctx: CTX_M | CTX_X });
+        assert_eq!(
+            s[0],
+            Seed {
+                addr: 0x8000,
+                ctx: CTX_E
+            }
+        );
+        assert_eq!(
+            s[1],
+            Seed {
+                addr: 0xC20010,
+                ctx: CTX_X
+            }
+        );
+        assert_eq!(
+            s[2],
+            Seed {
+                addr: 0xC20010,
+                ctx: CTX_M | CTX_X
+            }
+        );
         assert!(parse_seeds("zz 0 0 0").is_err());
         assert!(parse_seeds("008000 0 0").is_err());
         assert_eq!(parse_seeds(&seeds_to_text(&s)).unwrap().len(), 3);

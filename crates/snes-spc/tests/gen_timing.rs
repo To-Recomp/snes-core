@@ -47,7 +47,9 @@ fn gen_timing() {
     println!("pub const MAX_ACCESSES: usize = 6;");
     println!("pub static ACCESS_CYCLE: [[u8; MAX_ACCESSES]; 256] = [");
     for op in 0..=255u8 {
-        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(dir.join(format!("{op:02x}.json"))).unwrap()).unwrap();
+        let cases: Vec<Case> =
+            serde_json::from_slice(&std::fs::read(dir.join(format!("{op:02x}.json"))).unwrap())
+                .unwrap();
         let mut votes: Vec<HashMap<usize, usize>> = vec![HashMap::new(); 8];
         for c in cases.iter().take(300) {
             let mut cpu = Cpu::new();
@@ -57,7 +59,10 @@ fn gen_timing() {
             cpu.sp = c.initial.sp;
             cpu.pc = c.initial.pc;
             cpu.psw = c.initial.psw;
-            let mut bus = Rec { ram: vec![0; 65536], acc: vec![] };
+            let mut bus = Rec {
+                ram: vec![0; 65536],
+                acc: vec![],
+            };
             for &(a, v) in &c.initial.ram {
                 bus.ram[a as usize] = v;
             }
@@ -67,7 +72,9 @@ fn gen_timing() {
             let mut idx = vec![None; bus.acc.len()];
             for (k, &(addr, w)) in bus.acc.iter().enumerate().rev() {
                 let want = if w { "write" } else { "read" };
-                let found = (1..limit).rev().find(|&i| c.cycles[i].0 == Some(addr as u32) && c.cycles[i].2 == want);
+                let found = (1..limit)
+                    .rev()
+                    .find(|&i| c.cycles[i].0 == Some(addr as u32) && c.cycles[i].2 == want);
                 if let Some(i) = found {
                     idx[k] = Some(i);
                     limit = i;
@@ -82,7 +89,13 @@ fn gen_timing() {
             }
         }
         let row: Vec<usize> = (0..6)
-            .map(|k| votes[k].iter().max_by_key(|(_, n)| **n).map(|(i, _)| *i).unwrap_or(0))
+            .map(|k| {
+                votes[k]
+                    .iter()
+                    .max_by_key(|(_, n)| **n)
+                    .map(|(i, _)| *i)
+                    .unwrap_or(0)
+            })
             .collect();
         for (k, v) in votes.iter().enumerate().take(6) {
             if v.len() > 1 {

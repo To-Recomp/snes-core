@@ -62,7 +62,9 @@ impl Pipe {
         let over = self.queue.len().saturating_sub(MAX_QUEUED);
         if over > 0 {
             self.queue.drain(..over);
-            self.counters.dropped_frames.fetch_add(over as u64, Ordering::Relaxed);
+            self.counters
+                .dropped_frames
+                .fetch_add(over as u64, Ordering::Relaxed);
         }
     }
 
@@ -99,7 +101,9 @@ impl Pipe {
             under += missed as u64;
         }
         if under > 0 {
-            self.counters.underrun_frames.fetch_add(under, Ordering::Relaxed);
+            self.counters
+                .underrun_frames
+                .fetch_add(under, Ordering::Relaxed);
         }
     }
 }
@@ -144,7 +148,11 @@ impl AudioOut {
             dev.name().unwrap_or_else(|_| "unnamed device".into()),
             cfg.sample_format()
         );
-        Ok(AudioOut { _stream: stream, pipe, counters })
+        Ok(AudioOut {
+            _stream: stream,
+            pipe,
+            counters,
+        })
     }
 
     /// Queue interleaved stereo i16 at the source rate.
@@ -229,7 +237,11 @@ mod tests {
                 dev_owed -= n as f64;
             }
         }
-        (counters.underrun_frames.load(Ordering::Relaxed), counters.dropped_frames.load(Ordering::Relaxed), pipe.queued())
+        (
+            counters.underrun_frames.load(Ordering::Relaxed),
+            counters.dropped_frames.load(Ordering::Relaxed),
+            pipe.queued(),
+        )
     }
 
     #[test]
@@ -237,7 +249,10 @@ mod tests {
         for ppm in [-3000.0, -500.0, 0.0, 500.0, 3000.0] {
             let (under, dropped, fill) = drift(ppm);
             assert_eq!((under, dropped), (0, 0), "{ppm} ppm");
-            assert!(fill > TARGET_QUEUED / 5 && fill < TARGET_QUEUED * 2, "{ppm} ppm: fill {fill}");
+            assert!(
+                fill > TARGET_QUEUED / 5 && fill < TARGET_QUEUED * 2,
+                "{ppm} ppm: fill {fill}"
+            );
         }
     }
 
@@ -246,7 +261,10 @@ mod tests {
         assert!((rate_scale(TARGET_QUEUED as f64) - 1.0).abs() < 1e-12);
         assert!(rate_scale(0.0) >= 1.0 - MAX_ADJUST - 1e-12);
         assert!(rate_scale(1e9) <= 1.0 + MAX_ADJUST + 1e-12);
-        assert!(rate_scale(0.0) < rate_scale(TARGET_QUEUED as f64) && rate_scale(TARGET_QUEUED as f64) < rate_scale(2.0 * TARGET_QUEUED as f64));
+        assert!(
+            rate_scale(0.0) < rate_scale(TARGET_QUEUED as f64)
+                && rate_scale(TARGET_QUEUED as f64) < rate_scale(2.0 * TARGET_QUEUED as f64)
+        );
     }
 
     #[test]

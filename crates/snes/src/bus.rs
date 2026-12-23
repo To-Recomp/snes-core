@@ -147,10 +147,23 @@ pub fn dot_of(c: u32) -> u16 {
     }) as u16
 }
 
-const PATTERNS: [&[u8]; 8] = [&[0], &[0, 1], &[0, 0], &[0, 0, 1, 1], &[0, 1, 2, 3], &[0, 1, 0, 1], &[0, 0], &[0, 0, 1, 1]];
+const PATTERNS: [&[u8]; 8] = [
+    &[0],
+    &[0, 1],
+    &[0, 0],
+    &[0, 0, 1, 1],
+    &[0, 1, 2, 3],
+    &[0, 1, 0, 1],
+    &[0, 0],
+    &[0, 0, 1, 1],
+];
 
 fn mul_value(a: u8, b: u8, steps: u32) -> u16 {
-    let bits = if steps >= 8 { 0xFF } else { (1u32 << steps) - 1 } as u32;
+    let bits = if steps >= 8 {
+        0xFF
+    } else {
+        (1u32 << steps) - 1
+    } as u32;
     (a as u32 * (b as u32 & bits)) as u16
 }
 
@@ -218,7 +231,17 @@ impl SnesBus {
             mul: (0, 0, 0),
             div: (0, 0xFFFF, 1),
             rdmpy_from_div: false,
-            dma: [Chan { dmap: 0xFF, bbad: 0xFF, a1t: 0xFFFF, a1b: 0xFF, das: 0xFFFF, dasb: 0xFF, a2a: 0xFFFF, ntrl: 0xFF, unused: 0xFF }; 8],
+            dma: [Chan {
+                dmap: 0xFF,
+                bbad: 0xFF,
+                a1t: 0xFFFF,
+                a1b: 0xFF,
+                das: 0xFFFF,
+                dasb: 0xFF,
+                a2a: 0xFFFF,
+                ntrl: 0xFF,
+                unused: 0xFF,
+            }; 8],
             hdma_en: 0,
             hdma_active: [false; 8],
             hdma_do: [false; 8],
@@ -256,7 +279,11 @@ impl SnesBus {
         let v = self.v;
         self.vstart = self.ppu.visible_lines() + 1;
         let ntsc = self.lines == 262;
-        self.line_len = if ntsc && v == 240 && self.odd_frame { 1360 } else { LINE_CLOCKS };
+        self.line_len = if ntsc && v == 240 && self.odd_frame {
+            1360
+        } else {
+            LINE_CLOCKS
+        };
         if v == 0 {
             self.rdnmi = false;
             self.vblank = false;
@@ -334,7 +361,10 @@ impl SnesBus {
             n = n.min(self.irq_clk);
         }
         if self.joy_busy {
-            let rel = self.joy_end.saturating_sub(self.total).min(u32::MAX as u64 / 2) as u32;
+            let rel = self
+                .joy_end
+                .saturating_sub(self.total)
+                .min(u32::MAX as u64 / 2) as u32;
             n = n.min(self.clk + rel);
         }
         self.next_event = n;
@@ -435,17 +465,64 @@ impl SnesBus {
             )*};
         }
         cmp!(
-            total, clk, v, line_len, lines, vstart, odd_frame, frame_done, frames, ev_idx, next_event, irq_clk,
-            irq_done, mdr, ppu_open, nmitimen, wrio, htime, vtime, fast_rom, rdnmi, nmi_pending, timeup, vblank,
-            sram_dirty, wmadd, pads, strobe, shift, joy_auto, joy_latched, joy_busy, joy_end, wrmpya, wrdiv, mul,
-            div, rdmpy_from_div, hdma_en, hdma_active, hdma_do, spc_total, spc_acc
+            total,
+            clk,
+            v,
+            line_len,
+            lines,
+            vstart,
+            odd_frame,
+            frame_done,
+            frames,
+            ev_idx,
+            next_event,
+            irq_clk,
+            irq_done,
+            mdr,
+            ppu_open,
+            nmitimen,
+            wrio,
+            htime,
+            vtime,
+            fast_rom,
+            rdnmi,
+            nmi_pending,
+            timeup,
+            vblank,
+            sram_dirty,
+            wmadd,
+            pads,
+            strobe,
+            shift,
+            joy_auto,
+            joy_latched,
+            joy_busy,
+            joy_end,
+            wrmpya,
+            wrdiv,
+            mul,
+            div,
+            rdmpy_from_div,
+            hdma_en,
+            hdma_active,
+            hdma_do,
+            spc_total,
+            spc_acc
         );
         if self.dma != o.dma {
             out.push("dma channel registers".into());
         }
         if self.wram != o.wram {
-            let i = self.wram.iter().zip(o.wram.iter()).position(|(a, b)| a != b).unwrap();
-            out.push(format!("wram[{i:#x}]: {:#04x} vs {:#04x}", self.wram[i], o.wram[i]));
+            let i = self
+                .wram
+                .iter()
+                .zip(o.wram.iter())
+                .position(|(a, b)| a != b)
+                .unwrap();
+            out.push(format!(
+                "wram[{i:#x}]: {:#04x} vs {:#04x}",
+                self.wram[i], o.wram[i]
+            ));
         }
         if self.cart.sram() != o.cart.sram() {
             out.push("sram".into());
@@ -469,7 +546,11 @@ impl SnesBus {
             out.push("frame buffer".into());
         }
         if self.audio != o.audio {
-            out.push(format!("audio ({} vs {} samples)", self.audio.len(), o.audio.len()));
+            out.push(format!(
+                "audio ({} vs {} samples)",
+                self.audio.len(),
+                o.audio.len()
+            ));
         }
         out
     }
@@ -559,7 +640,8 @@ impl SnesBus {
     /// The A-bus cannot see $21xx, $420B/$420C or $43xx of the system banks.
     fn a_blocked(addr: u32) -> bool {
         let bank = (addr >> 16) as u8;
-        bank & 0x40 == 0 && matches!(addr as u16, 0x2100..=0x21FF | 0x4300..=0x437F | 0x420B | 0x420C)
+        bank & 0x40 == 0
+            && matches!(addr as u16, 0x2100..=0x21FF | 0x4300..=0x437F | 0x420B | 0x420C)
     }
 
     pub(crate) fn read_a(&mut self, addr: u32) -> u8 {
@@ -830,7 +912,11 @@ impl SnesBus {
             } else {
                 1
             };
-            let mut count = if ch.das == 0 { 0x10000u32 } else { ch.das as u32 };
+            let mut count = if ch.das == 0 {
+                0x10000u32
+            } else {
+                ch.das as u32
+            };
             let mut k = 0usize;
             while count > 0 {
                 let boff = pat[k % pat.len()];
@@ -891,7 +977,9 @@ impl SnesBus {
 
     /// One scanline's worth of HDMA (called at H-blank of every line before V-blank).
     pub(crate) fn hdma_run(&mut self) {
-        let mask = (0..8).filter(|&i| self.hdma_en & (1 << i) != 0 && self.hdma_active[i]).fold(0u8, |m, i| m | 1 << i);
+        let mask = (0..8)
+            .filter(|&i| self.hdma_en & (1 << i) != 0 && self.hdma_active[i])
+            .fold(0u8, |m, i| m | 1 << i);
         if mask == 0 {
             return;
         }
@@ -1260,7 +1348,10 @@ mod tests {
         }
         // frame 2 (odd_frame toggles at wrap) one of the two had the 1360 line
         let two = b.total - t0;
-        assert!(two >= 2 * 262 * 1364 - 4 && two < 2 * 262 * 1364 + 12, "{two}");
+        assert!(
+            two >= 2 * 262 * 1364 - 4 && two < 2 * 262 * 1364 + 12,
+            "{two}"
+        );
     }
 
     #[test]
@@ -1270,7 +1361,9 @@ mod tests {
         b.write(0x4016, 1);
         b.write(0x4016, 0);
         let bits: Vec<u8> = (0..16).map(|_| b.read(0x4016) & 1).collect();
-        let expect: Vec<u8> = (0..16).map(|i| ((b.pads[0] >> (15 - i)) & 1) as u8).collect();
+        let expect: Vec<u8> = (0..16)
+            .map(|i| ((b.pads[0] >> (15 - i)) & 1) as u8)
+            .collect();
         assert_eq!(bits, expect);
         assert_eq!(b.read(0x4016) & 1, 1, "after 16 bits the line reads 1");
         let bits2: Vec<u8> = {
@@ -1353,7 +1446,11 @@ mod tests {
     #[test]
     fn dma_mode0_to_wram_port() {
         let mut b = bus();
-        put(&mut b, 0x70_0100, &[0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]);
+        put(
+            &mut b,
+            0x70_0100,
+            &[0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17],
+        );
         wmadd(&mut b, 0x2000);
         setup(&mut b, 0, 0x00, 0x80, 0x70_0100, 8);
         let t = b.total;
@@ -1366,7 +1463,10 @@ mod tests {
         assert_eq!(b.read(0x4300), 0x00);
         // 8 clocks start + 8 channel + 8/byte + the write cycle + the read cycles
         let spent = b.total - t;
-        assert!(spent >= 8 + 8 + 64 && spent < 8 + 8 + 64 + 8 + 40 + 40, "{spent}");
+        assert!(
+            spent >= 8 + 8 + 64 && spent < 8 + 8 + 64 + 8 + 40 + 40,
+            "{spent}"
+        );
     }
 
     #[test]
@@ -1410,7 +1510,16 @@ mod tests {
     fn dma_modes_use_documented_b_patterns() {
         // Record B-bus writes through the PPU register window by using the WRAM port for pattern 0
         // and checking the pattern table directly for the others.
-        let expect: [&[u8]; 8] = [&[0], &[0, 1], &[0, 0], &[0, 0, 1, 1], &[0, 1, 2, 3], &[0, 1, 0, 1], &[0, 0], &[0, 0, 1, 1]];
+        let expect: [&[u8]; 8] = [
+            &[0],
+            &[0, 1],
+            &[0, 0],
+            &[0, 0, 1, 1],
+            &[0, 1, 2, 3],
+            &[0, 1, 0, 1],
+            &[0, 0],
+            &[0, 0, 1, 1],
+        ];
         assert_eq!(PATTERNS, expect);
         // Mode 1 (two registers) and mode 3 against two B-bus registers we can observe:
         // $2181/$2182 set the WRAM address, so a mode-1 transfer of [lo, hi] to $2181 programs it.
@@ -1451,7 +1560,11 @@ mod tests {
         setup(&mut b, 5, 0x08, 0x80, 0x70_0010, 1);
         setup(&mut b, 2, 0x08, 0x80, 0x70_0000, 1);
         b.write(0x420B, 0b0010_0100);
-        assert_eq!(&b.wram[0xB00..0xB02], &[1, 2], "lower channel number goes first");
+        assert_eq!(
+            &b.wram[0xB00..0xB02],
+            &[1, 2],
+            "lower channel number goes first"
+        );
     }
 
     #[test]
@@ -1511,7 +1624,10 @@ mod tests {
         b.write(0x420C, 0x08);
         run_hdma_lines(&mut b, 3);
         assert_eq!(b.wmadd & 0xFFFF, 0x5678);
-        assert_eq!(b.dma[3].das, 0x2002, "indirect address advanced by the bytes taken");
+        assert_eq!(
+            b.dma[3].das, 0x2002,
+            "indirect address advanced by the bytes taken"
+        );
     }
 
     #[test]
@@ -1573,7 +1689,11 @@ mod tests {
             }
         }
         // frame 0 had already passed its init moment; frames 1 and 2 each transferred one byte
-        assert_eq!(b.wmadd, 0x3300 + 2, "init re-armed the table at the start of each frame");
+        assert_eq!(
+            b.wmadd,
+            0x3300 + 2,
+            "init re-armed the table at the start of each frame"
+        );
     }
 
     // ---------------------------------------------------------------- SRAM through the bus

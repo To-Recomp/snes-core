@@ -19,7 +19,15 @@ fn seed(addr: u32, ctx: u8) -> Seed {
 }
 
 fn at(d: &Discovery, addr: u32, ctx: u8) -> &Block {
-    d.blocks.iter().find(|b| b.addr == addr && b.ctx == ctx).unwrap_or_else(|| panic!("no block {addr:06x}/{ctx}: {:?}", d.blocks.iter().map(|b| (b.addr, b.ctx)).collect::<Vec<_>>()))
+    d.blocks
+        .iter()
+        .find(|b| b.addr == addr && b.ctx == ctx)
+        .unwrap_or_else(|| {
+            panic!(
+                "no block {addr:06x}/{ctx}: {:?}",
+                d.blocks.iter().map(|b| (b.addr, b.ctx)).collect::<Vec<_>>()
+            )
+        })
 }
 
 fn lens(b: &Block) -> Vec<u8> {
@@ -29,7 +37,10 @@ fn lens(b: &Block) -> Vec<u8> {
 #[test]
 fn rep_sep_change_immediate_widths() {
     // REP #$30; LDA #$1234; LDX #$5678; SEP #$10; LDX #$12; LDA #$9ABC; RTS
-    let c = rom(&[0xC2, 0x30, 0xA9, 0x34, 0x12, 0xA2, 0x78, 0x56, 0xE2, 0x10, 0xA2, 0x12, 0xA9, 0xBC, 0x9A, 0x60]);
+    let c = rom(&[
+        0xC2, 0x30, 0xA9, 0x34, 0x12, 0xA2, 0x78, 0x56, 0xE2, 0x10, 0xA2, 0x12, 0xA9, 0xBC, 0x9A,
+        0x60,
+    ]);
     let d = discover(&c, &[seed(0x8000, 0)]);
     let b = at(&d, 0x8000, 0);
     assert_eq!(lens(b), vec![2, 3, 3, 2, 2, 3, 1]);
@@ -51,7 +62,9 @@ fn emulation_mode_ignores_rep_and_uses_narrow_widths() {
 #[test]
 fn clc_xce_enters_native_and_sec_xce_leaves() {
     // CLC XCE REP #$20 LDA #$1234 SEC XCE LDA #$12 RTS
-    let c = rom(&[0x18, 0xFB, 0xC2, 0x20, 0xA9, 0x34, 0x12, 0x38, 0xFB, 0xA9, 0x12, 0x60]);
+    let c = rom(&[
+        0x18, 0xFB, 0xC2, 0x20, 0xA9, 0x34, 0x12, 0x38, 0xFB, 0xA9, 0x12, 0x60,
+    ]);
     let d = discover(&c, &[seed(0x8000, CTX_E)]);
     let b = at(&d, 0x8000, CTX_E);
     assert_eq!(lens(b), vec![1, 1, 2, 3, 1, 1, 2, 1]);
@@ -70,7 +83,9 @@ fn xce_with_unknown_carry_ends_the_block() {
 #[test]
 fn branches_split_blocks_and_keep_the_context() {
     // REP #$20; LDA #$0000; BNE +3; LDA #$1111; NOP; RTS  (target = the NOP)
-    let c = rom(&[0xC2, 0x20, 0xA9, 0x00, 0x00, 0xD0, 0x03, 0xA9, 0x11, 0x11, 0xEA, 0x60]);
+    let c = rom(&[
+        0xC2, 0x20, 0xA9, 0x00, 0x00, 0xD0, 0x03, 0xA9, 0x11, 0x11, 0xEA, 0x60,
+    ]);
     let d = discover(&c, &[seed(0x8000, 0)]);
     assert_eq!(lens(at(&d, 0x8000, 0)), vec![2, 3, 2]);
     assert_eq!(lens(at(&d, 0x8007, CTX_M)), vec![3]); // fall-through
@@ -109,14 +124,20 @@ fn indirect_jumps_and_returns_are_not_followed() {
     assert_eq!(d.blocks.len(), 1);
     assert_eq!(lens(&d.blocks[0]), vec![3]);
     // JSR ($8100,X) resumes after the call
-    let d = discover(&rom(&[0xFC, 0x00, 0x81, 0xA9, 0x01, 0x60]), &[seed(0x8000, 0)]);
+    let d = discover(
+        &rom(&[0xFC, 0x00, 0x81, 0xA9, 0x01, 0x60]),
+        &[seed(0x8000, 0)],
+    );
     assert_eq!(lens(at(&d, 0x8003, 0)), vec![2, 1]);
 }
 
 #[test]
 fn plp_ends_the_block_unless_it_matches_a_php() {
     // PHP; REP #$30; LDA #$1234; PLP; LDA #$12; RTS   (state before PHP: 8-bit)
-    let d = discover(&rom(&[0x08, 0xC2, 0x30, 0xA9, 0x34, 0x12, 0x28, 0xA9, 0x12, 0x60]), &[seed(0x8000, 0)]);
+    let d = discover(
+        &rom(&[0x08, 0xC2, 0x30, 0xA9, 0x34, 0x12, 0x28, 0xA9, 0x12, 0x60]),
+        &[seed(0x8000, 0)],
+    );
     let b = at(&d, 0x8000, 0);
     assert_eq!(lens(b), vec![1, 2, 3, 1, 2, 1]);
     assert_eq!(b.insns[4].ctx, 0);
@@ -125,14 +146,25 @@ fn plp_ends_the_block_unless_it_matches_a_php() {
     assert_eq!(lens(at(&d, 0x8000, 0)), vec![1]);
     assert_eq!(d.blocks.len(), 1);
     // ... and a stack operation between PHP and PLP forgets the pairing
-    let d = discover(&rom(&[0x08, 0x48, 0x68, 0x28, 0xA9, 0x12, 0x60]), &[seed(0x8000, 0)]);
+    let d = discover(
+        &rom(&[0x08, 0x48, 0x68, 0x28, 0xA9, 0x12, 0x60]),
+        &[seed(0x8000, 0)],
+    );
     assert_eq!(lens(at(&d, 0x8000, 0)), vec![1, 1, 1, 1]);
 }
 
 #[test]
 fn barriers_end_blocks_before_them() {
     // NOP; WAI; NOP; RTS   NOP; MVN; NOP; RTS   BRK #0 ...
-    for (op, n) in [(0xCBu8, 1usize), (0x44, 3), (0x54, 3), (0x00, 2), (0x02, 2), (0x42, 2), (0xDB, 1)] {
+    for (op, n) in [
+        (0xCBu8, 1usize),
+        (0x44, 3),
+        (0x54, 3),
+        (0x00, 2),
+        (0x02, 2),
+        (0x42, 2),
+        (0xDB, 1),
+    ] {
         let mut code = vec![0xEA, op];
         code.extend(std::iter::repeat(0).take(n - 1));
         code.extend_from_slice(&[0xEA, 0x60]);
@@ -140,7 +172,11 @@ fn barriers_end_blocks_before_them() {
         assert_eq!(lens(at(&d, 0x8000, 0)), vec![1], "op {op:02x}");
         if op != 0xDB {
             // the instruction after the barrier starts its own block
-            assert_eq!(lens(at(&d, 0x8001 + n as u32, 0)), vec![1, 1], "op {op:02x}");
+            assert_eq!(
+                lens(at(&d, 0x8001 + n as u32, 0)),
+                vec![1, 1],
+                "op {op:02x}"
+            );
         } else {
             assert_eq!(d.blocks.len(), 1);
         }

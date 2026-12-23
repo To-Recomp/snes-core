@@ -36,7 +36,10 @@ impl Script {
                 continue;
             }
             let mut it = line.split_whitespace();
-            let f = it.next().and_then(|s| s.parse::<u64>().ok()).ok_or(format!("script line {}: bad frame", n + 1))?;
+            let f = it
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or(format!("script line {}: bad frame", n + 1))?;
             let k = it
                 .next()
                 .and_then(|s| u16::from_str_radix(s.trim_start_matches("0x"), 16).ok())
@@ -44,7 +47,11 @@ impl Script {
             steps.push((f, k));
         }
         steps.sort_by_key(|s| s.0);
-        Ok(Script { steps, next: 0, cur: 0 })
+        Ok(Script {
+            steps,
+            next: 0,
+            cur: 0,
+        })
     }
 
     /// Key mask for `frame`.
@@ -70,9 +77,15 @@ pub struct Poke {
 impl Poke {
     pub fn parse(s: &str) -> Result<Poke, String> {
         let bad = || format!("bad --poke '{s}' (want FRAME:ADDR:VAL, ADDR/VAL in hex)");
-        let hex = |t: &str| u32::from_str_radix(t.trim_start_matches("0x").trim_start_matches('$'), 16).map_err(|_| bad());
+        let hex = |t: &str| {
+            u32::from_str_radix(t.trim_start_matches("0x").trim_start_matches('$'), 16)
+                .map_err(|_| bad())
+        };
         let mut it = s.split(':');
-        let frame = it.next().and_then(|t| t.parse::<u64>().ok()).ok_or_else(bad)?;
+        let frame = it
+            .next()
+            .and_then(|t| t.parse::<u64>().ok())
+            .ok_or_else(bad)?;
         let mut addr = hex(it.next().ok_or_else(bad)?)?;
         let val = hex(it.next().ok_or_else(bad)?)?;
         if it.next().is_some() || val > 0xFF {
@@ -84,7 +97,11 @@ impl Poke {
         if addr > 0x1FFFF {
             return Err(format!("--poke '{s}': address outside WRAM"));
         }
-        Ok(Poke { frame, addr: addr as usize, val: val as u8 })
+        Ok(Poke {
+            frame,
+            addr: addr as usize,
+            val: val as u8,
+        })
     }
 }
 
@@ -118,8 +135,22 @@ mod tests {
 
     #[test]
     fn poke_parsing() {
-        assert_eq!(Poke::parse("100:1A2B:ff").unwrap(), Poke { frame: 100, addr: 0x1A2B, val: 0xFF });
-        assert_eq!(Poke::parse("3:$7F0010:0x05").unwrap(), Poke { frame: 3, addr: 0x10010, val: 5 });
+        assert_eq!(
+            Poke::parse("100:1A2B:ff").unwrap(),
+            Poke {
+                frame: 100,
+                addr: 0x1A2B,
+                val: 0xFF
+            }
+        );
+        assert_eq!(
+            Poke::parse("3:$7F0010:0x05").unwrap(),
+            Poke {
+                frame: 3,
+                addr: 0x10010,
+                val: 5
+            }
+        );
         assert!(Poke::parse("1:20000:1").is_err());
         assert!(Poke::parse("1:2:100").is_err());
         assert!(Poke::parse("1:2").is_err());

@@ -26,7 +26,10 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
     let mut rom: Option<PathBuf> = None;
     let (mut headless, mut interp, mut frames_given, mut window) = (false, false, false, false);
     let mut verify = 0u64;
-    let mut h = HeadlessOpts { frames: 600, ..Default::default() };
+    let mut h = HeadlessOpts {
+        frames: 600,
+        ..Default::default()
+    };
     let mut w = WindowOpts::default();
     let mut save: Option<PathBuf> = None;
     while let Some(a) = args.next() {
@@ -36,15 +39,29 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
             "--interp" => interp = true,
             "--window" => window = true,
             "--fullscreen" => w.fullscreen = true,
-            "--speed" => w.speed = val("--speed")?.parse().ok().filter(|s: &f64| *s >= 0.0 && s.is_finite()).ok_or("bad --speed")?,
+            "--speed" => {
+                w.speed = val("--speed")?
+                    .parse()
+                    .ok()
+                    .filter(|s: &f64| *s >= 0.0 && s.is_finite())
+                    .ok_or("bad --speed")?
+            }
             "--verify" => verify = val("--verify")?.parse().map_err(|_| "bad --verify")?,
             "--coverage" => h.coverage = Some(val("--coverage")?.into()),
             "--frames" => {
                 h.frames = val("--frames")?.parse().map_err(|_| "bad --frames")?;
                 frames_given = true;
             }
-            "--dump-every" => h.dump_every = Some(val("--dump-every")?.parse().map_err(|_| "bad --dump-every")?),
-            "--dump-from" => h.dump_from = val("--dump-from")?.parse().map_err(|_| "bad --dump-from")?,
+            "--dump-every" => {
+                h.dump_every = Some(
+                    val("--dump-every")?
+                        .parse()
+                        .map_err(|_| "bad --dump-every")?,
+                )
+            }
+            "--dump-from" => {
+                h.dump_from = val("--dump-from")?.parse().map_err(|_| "bad --dump-from")?
+            }
             "--dump-dir" => h.dump_dir = Some(val("--dump-dir")?.into()),
             "--script" => h.script = Some(val("--script")?.into()),
             "--poke" => h.pokes.push(Poke::parse(&val("--poke")?)?),
@@ -67,9 +84,17 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
     let rom = rom.ok_or(usage.clone())?;
     if window {
         if headless || h.dump_dir.is_some() || h.coverage.is_some() || verify > 0 {
-            return Err(format!("--window excludes --headless, --dump-dir, --coverage and --verify\n{usage}"));
+            return Err(format!(
+                "--window excludes --headless, --dump-dir, --coverage and --verify\n{usage}"
+            ));
         }
-    } else if h.dump_dir.is_some() || h.script.is_some() || h.wav.is_some() || frames_given || verify > 0 || h.coverage.is_some() {
+    } else if h.dump_dir.is_some()
+        || h.script.is_some()
+        || h.wav.is_some()
+        || frames_given
+        || verify > 0
+        || h.coverage.is_some()
+    {
         headless = true;
     }
     let data = std::fs::read(&rom).map_err(|e| format!("{}: {e}", rom.display()))?;
@@ -84,12 +109,23 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
     let mut snes = snes::Snes::new(data, sram.as_deref())?;
     {
         let i = snes.info();
-        eprintln!("{} | {:?} | rom {} KiB | sram {} KiB | {:?} | checksum {}", i.title, i.map, i.rom_size / 1024, i.sram_size / 1024, i.region, if i.checksum_ok { "ok" } else { "bad" });
+        eprintln!(
+            "{} | {:?} | rom {} KiB | sram {} KiB | {:?} | checksum {}",
+            i.title,
+            i.map,
+            i.rom_size / 1024,
+            i.sram_size / 1024,
+            i.region,
+            if i.checksum_ok { "ok" } else { "bad" }
+        );
     }
     if let (false, Some(p)) = (interp, provider) {
         snes.set_code_provider(p);
         if let Some(l) = snes.lift_stats() {
-            eprintln!("recompiled code: {} of {} blocks match this ROM", l.blocks_usable, l.blocks_offered);
+            eprintln!(
+                "recompiled code: {} of {} blocks match this ROM",
+                l.blocks_usable, l.blocks_offered
+            );
         }
     }
     if h.coverage.is_some() {
@@ -99,7 +135,8 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
         if h.coverage.is_some() {
             return Err("--verify and --coverage are exclusive".into());
         }
-        snes.enable_verify(verify).map_err(|e| format!("{e}{}", if interp { " (--interp given)" } else { "" }))?;
+        snes.enable_verify(verify)
+            .map_err(|e| format!("{e}{}", if interp { " (--interp given)" } else { "" }))?;
     }
     if headless {
         h.save_path = save_path;
@@ -108,13 +145,18 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
     } else {
         if window {
             if let Some(p) = &h.script {
-                w.script = Some(Script::parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?);
+                w.script = Some(Script::parse(
+                    &std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?,
+                )?);
             }
             w.max_frames = frames_given.then_some(h.frames);
             w.pokes = std::mem::take(&mut h.pokes);
             w.wav = h.wav.take();
         }
-        w.title = rom.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "snes".into());
+        w.title = rom
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "snes".into());
         w.save_path = save_path;
         run_windowed(snes, w)
     }

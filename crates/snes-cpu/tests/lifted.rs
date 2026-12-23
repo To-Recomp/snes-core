@@ -80,17 +80,32 @@ fn lifted_matches_interpreter() {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/var/tmp/snes-tests/65816/v1"));
     let Ok(rd) = std::fs::read_dir(&dir) else {
-        eprintln!("SKIPPED: {} not found (see tests/singlestep.rs)", dir.display());
+        eprintln!(
+            "SKIPPED: {} not found (see tests/singlestep.rs)",
+            dir.display()
+        );
         return;
     };
-    let mut files: Vec<PathBuf> =
-        rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    let mut files: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
     files.sort();
-    let mk = |lifted| RBus { mem: vec![0; 1 << 24], ev: Vec::new(), lifted, fetches: 0 };
+    let mk = |lifted| RBus {
+        mem: vec![0; 1 << 24],
+        ev: Vec::new(),
+        lifted,
+        fetches: 0,
+    };
     let (mut a, mut b) = (mk(false), mk(true));
     let (mut cases, mut bad) = (0usize, 0usize);
     for f in &files {
-        let native = f.file_name().unwrap().to_string_lossy().ends_with(".n.json");
+        let native = f
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(".n.json");
         let data = std::fs::read(f).unwrap();
         let root = Parser { s: &data, i: 0 }.value();
         let mut per = [0usize; 4];
@@ -98,7 +113,11 @@ fn lifted_matches_interpreter() {
             let init = t.get("initial");
             let mut cpu = Cpu::new();
             load(&mut cpu, init);
-            let key = if native { ((cpu.p >> 4) & 3) as usize } else { 0 };
+            let key = if native {
+                ((cpu.p >> 4) & 3) as usize
+            } else {
+                0
+            };
             if per[key] >= if native { 50 } else { 200 } {
                 continue;
             }
@@ -122,14 +141,35 @@ fn lifted_matches_interpreter() {
             assert!(!c2.poll(&mut b));
             lift(&mut c2, &mut b, pbr << 16 | pc as u32, op, ops);
             cases += 1;
-            let regs = |c: &Cpu| (c.pc, c.s, c.p, c.a, c.x, c.y, c.dbr, c.d, c.pbr, c.e, c.stopped, c.waiting);
+            let regs = |c: &Cpu| {
+                (
+                    c.pc, c.s, c.p, c.a, c.x, c.y, c.dbr, c.d, c.pbr, c.e, c.stopped, c.waiting,
+                )
+            };
             let mut touched = addrs.clone();
-            touched.extend(a.ev.iter().filter_map(|e| if let Ev::Write(x, _) = e { Some(*x as usize) } else { None }));
+            touched.extend(a.ev.iter().filter_map(|e| {
+                if let Ev::Write(x, _) = e {
+                    Some(*x as usize)
+                } else {
+                    None
+                }
+            }));
             let mem_ok = touched.iter().all(|&x| a.mem[x] == b.mem[x]);
-            if regs(&cpu) != regs(&c2) || cpu.irq_inhibit != c2.irq_inhibit || !mem_ok || a.ev != b.ev {
+            if regs(&cpu) != regs(&c2)
+                || cpu.irq_inhibit != c2.irq_inhibit
+                || !mem_ok
+                || a.ev != b.ev
+            {
                 bad += 1;
                 if bad <= 5 {
-                    eprintln!("MISMATCH {} regs {:x?} vs {:x?}\n  {:?}\n  {:?}", t.get("name").str(), regs(&cpu), regs(&c2), a.ev, b.ev);
+                    eprintln!(
+                        "MISMATCH {} regs {:x?} vs {:x?}\n  {:?}\n  {:?}",
+                        t.get("name").str(),
+                        regs(&cpu),
+                        regs(&c2),
+                        a.ev,
+                        b.ev
+                    );
                 }
             }
             for x in touched {

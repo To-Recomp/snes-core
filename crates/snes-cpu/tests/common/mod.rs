@@ -13,7 +13,12 @@ pub enum J {
 impl J {
     pub fn get(&self, k: &str) -> &J {
         match self {
-            J::Obj(v) => &v.iter().find(|(n, _)| n == k).unwrap_or_else(|| panic!("missing {k}")).1,
+            J::Obj(v) => {
+                &v.iter()
+                    .find(|(n, _)| n == k)
+                    .unwrap_or_else(|| panic!("missing {k}"))
+                    .1
+            }
             _ => panic!("not an object"),
         }
     }
@@ -106,12 +111,18 @@ impl Parser<'_> {
             }
             _ => {
                 let st = self.i;
-                while self.i < self.s.len() && (self.s[self.i] == b'-' || self.s[self.i].is_ascii_digit()) {
+                while self.i < self.s.len()
+                    && (self.s[self.i] == b'-' || self.s[self.i].is_ascii_digit())
+                {
                     self.i += 1;
                 }
-                J::Num(std::str::from_utf8(&self.s[st..self.i]).unwrap().parse().unwrap())
+                J::Num(
+                    std::str::from_utf8(&self.s[st..self.i])
+                        .unwrap()
+                        .parse()
+                        .unwrap(),
+                )
             }
         }
     }
 }
-

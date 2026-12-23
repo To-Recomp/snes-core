@@ -203,11 +203,22 @@ fn sprite_priority_against_bgs_in_mode1() {
     put_tile4(&mut p, 0, 0, solid(1)); // OBJ tile 0
     hide_sprites(&mut p);
     set_vram(&mut p, 0x400, 0);
-    for (pp, bg_hi, obj_on_top) in [(0u8, false, false), (1, false, false), (2, false, true), (1, true, false), (2, true, false), (3, true, true)] {
+    for (pp, bg_hi, obj_on_top) in [
+        (0u8, false, false),
+        (1, false, false),
+        (2, false, true),
+        (1, true, false),
+        (2, true, false),
+        (3, true, true),
+    ] {
         obj(&mut p, 0, 0, 0, 0, pp << 4, false);
         set_vram(&mut p, 0x400, (bg_hi as u16) << 13);
         let l = render_line(&mut p, 1);
-        let want = if obj_on_top { rgb(0, 31, 0) } else { rgb(31, 0, 0) };
+        let want = if obj_on_top {
+            rgb(0, 31, 0)
+        } else {
+            rgb(31, 0, 0)
+        };
         assert_eq!(l[0], want, "pp={pp} bg_hi={bg_hi}");
     }
 }
@@ -360,7 +371,17 @@ fn mode7_identity_and_rotated() {
     setup_m7(&mut p);
     for row in 0..8 {
         for col in 0..8 {
-            m7_pixel(&mut p, 1, row, col, if col == 2 { row as u8 + 1 } else { col as u8 + 1 });
+            m7_pixel(
+                &mut p,
+                1,
+                row,
+                col,
+                if col == 2 {
+                    row as u8 + 1
+                } else {
+                    col as u8 + 1
+                },
+            );
         }
     }
     m7_map(&mut p, 0, 0, 1);
@@ -391,7 +412,11 @@ fn mode7_identity_and_rotated() {
     let l = render_line(&mut p, 2); // tx = 2, ty = -x: x=1..8 -> rows 1023..1016 -> map row 127 pixel rows 7..0
     for x in 1..9usize {
         let row = 8 - x; // ty & 7
-        assert_eq!(l[x], rgb((row as u32 + 1) * 3, 0, 31 - (row as u32 + 1)), "rot x={x}");
+        assert_eq!(
+            l[x],
+            rgb((row as u32 + 1) * 3, 0, 31 - (row as u32 + 1)),
+            "rot x={x}"
+        );
     }
     assert_eq!(l[0], rgb(3, 0, 30)); // ty = 0 -> tile (0,0): col 2 row 0 -> value 1
 }
@@ -573,7 +598,7 @@ fn color_math_with_subscreen_and_backdrop_math() {
     p.write(0x2D, 0x02);
     p.write(0x30, 0x02); // subscreen as source
     p.write(0x31, 0x41); // half add
-    // sub pixel = BG2 (10,10,10): (20+10)/2, (10+10)/2, (4+10)/2
+                         // sub pixel = BG2 (10,10,10): (20+10)/2, (10+10)/2, (4+10)/2
     assert_eq!(render_line(&mut p, 1)[0], rgb(15, 10, 7));
     // Where the subscreen is backdrop (fixed color), the half is dropped.
     p.write(0x32, 0xE0 | 5);
@@ -930,7 +955,10 @@ fn optimized_renderer_matches_reference_on_random_scenes() {
         }
         p.write(0x00, (rnd() & 0x0F) as u8);
         p.write(0x01, rnd() as u8);
-        p.write(0x05, (rnd() & 0x7F) as u8 & if rnd() % 2 == 0 { 0x0F } else { 0xFF });
+        p.write(
+            0x05,
+            (rnd() & 0x7F) as u8 & if rnd() % 2 == 0 { 0x0F } else { 0xFF },
+        );
         p.write(0x06, if rnd() % 3 == 0 { rnd() as u8 } else { 0 });
         for r in 0x07..=0x0A {
             p.write(r, rnd() as u8);
@@ -972,13 +1000,24 @@ fn optimized_renderer_matches_reference_on_random_scenes() {
             fb.fill(0xAAAA_AAAA);
             pa.render_scanline(y, &mut fa);
             pb.ref_render(y, &mut fb);
-            assert!(fa == fb, "scene {scene} line {y}: pixels differ at {:?}", fa.iter().zip(fb.iter()).position(|(a, b)| a != b));
-            assert_eq!((pa.range_over, pa.time_over), (pb.range_over, pb.time_over), "scene {scene} line {y}: OBJ limit flags");
+            assert!(
+                fa == fb,
+                "scene {scene} line {y}: pixels differ at {:?}",
+                fa.iter().zip(fb.iter()).position(|(a, b)| a != b)
+            );
+            assert_eq!(
+                (pa.range_over, pa.time_over),
+                (pb.range_over, pb.time_over),
+                "scene {scene} line {y}: OBJ limit flags"
+            );
             let row = &fa[(y as usize - 1) * WIDTH..y as usize * WIDTH];
             busy_lines += (row.iter().any(|&p| p != row[0])) as u32;
         }
     }
-    assert!(busy_lines > 3000, "the random scenes must draw something ({busy_lines} lines with more than one color)");
+    assert!(
+        busy_lines > 3000,
+        "the random scenes must draw something ({busy_lines} lines with more than one color)"
+    );
 }
 
 /// Pseudo-hires (SETINI bit 3) in a normal BG mode: the 512 output columns alternate subscreen (left) and main screen
@@ -999,7 +1038,11 @@ fn pseudo_hires_averages_subscreen_and_main_columns() {
     p.write(0x0B, 0x21); // BG1 chars 0x1000, BG2 chars 0x2000
     set_vram(&mut p, 0x800, 0x0400); // tile 0, palette 1
     let l = render_line(&mut p, 1);
-    assert_eq!(l[5], (x8(31) / 2) << 16 | (x8(31) / 2) << 8, "main red averaged with sub green");
+    assert_eq!(
+        l[5],
+        (x8(31) / 2) << 16 | (x8(31) / 2) << 8,
+        "main red averaged with sub green"
+    );
 }
 
 /// Layers whose whole line is transparent must not change the output (the renderer skips them).

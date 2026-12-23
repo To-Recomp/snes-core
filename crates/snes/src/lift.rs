@@ -155,14 +155,27 @@ impl Coverage {
     pub fn to_text(&self) -> String {
         use std::fmt::Write;
         let mut s = String::new();
-        let f = |c: u8| ((c & CTX_E != 0) as u8, (c & CTX_M != 0) as u8, (c & CTX_X != 0) as u8);
-        let _ = writeln!(s, "# snes-lift coverage: executed instruction starts, first-seen order: addr e m x");
+        let f = |c: u8| {
+            (
+                (c & CTX_E != 0) as u8,
+                (c & CTX_M != 0) as u8,
+                (c & CTX_X != 0) as u8,
+            )
+        };
+        let _ = writeln!(
+            s,
+            "# snes-lift coverage: executed instruction starts, first-seen order: addr e m x"
+        );
         let _ = writeln!(
             s,
             "# instructions {} of which in lifted blocks {} ({:.2}%)",
             self.total,
             self.lifted,
-            if self.total == 0 { 0.0 } else { 100.0 * self.lifted as f64 / self.total as f64 }
+            if self.total == 0 {
+                0.0
+            } else {
+                100.0 * self.lifted as f64 / self.total as f64
+            }
         );
         for &(a, c) in &self.order {
             let (e, m, x) = f(c);
@@ -185,16 +198,24 @@ pub struct Dispatch {
 
 impl Dispatch {
     /// Keep the provider's blocks whose ROM pages hash like this cartridge's.
-    pub fn new(p: &dyn CodeProvider, rom: &[u8], rom_offset: impl Fn(u32) -> Option<u32>) -> Dispatch {
+    pub fn new(
+        p: &dyn CodeProvider,
+        rom: &[u8],
+        rom_offset: impl Fn(u32) -> Option<u32>,
+    ) -> Dispatch {
         let wanted: HashMap<u32, u64> = p.pages().iter().copied().collect();
         let mut good: HashMap<u32, bool> = HashMap::new();
         let mut page_ok = |pg: u32| -> bool {
-            *good.entry(pg).or_insert_with(|| wanted.get(&pg).is_some_and(|&h| h == page_hash(rom, pg)))
+            *good
+                .entry(pg)
+                .or_insert_with(|| wanted.get(&pg).is_some_and(|&h| h == page_hash(rom, pg)))
         };
         let mut table = Table::default();
         let blocks = p.blocks();
         for b in blocks {
-            let Some(o0) = rom_offset(b.addr) else { continue };
+            let Some(o0) = rom_offset(b.addr) else {
+                continue;
+            };
             let last = b.addr.wrapping_add(b.len.max(1) as u32 - 1) & 0xFF_FFFF;
             let Some(o1) = rom_offset(last) else { continue };
             if o1 != o0 + b.len.max(1) as u32 - 1 {
@@ -204,8 +225,17 @@ impl Dispatch {
                 table.insert(key(b.addr, b.ctx), (b.f, b.n));
             }
         }
-        let stats = LiftStats { blocks_offered: blocks.len(), blocks_usable: table.len(), ..Default::default() };
-        Dispatch { table, stats, verify: None, coverage: None }
+        let stats = LiftStats {
+            blocks_offered: blocks.len(),
+            blocks_usable: table.len(),
+            ..Default::default()
+        };
+        Dispatch {
+            table,
+            stats,
+            verify: None,
+            coverage: None,
+        }
     }
 
     /// Start verification from the machine's current state.
@@ -224,7 +254,8 @@ impl Dispatch {
 
 /// Architectural equality (the lifted-execution scratch fields are not state).
 fn cpu_eq(a: &Cpu, b: &Cpu) -> bool {
-    (a.pc, a.s, a.p, a.a, a.x, a.y, a.dbr, a.d, a.pbr) == (b.pc, b.s, b.p, b.a, b.x, b.y, b.dbr, b.d, b.pbr)
+    (a.pc, a.s, a.p, a.a, a.x, a.y, a.dbr, a.d, a.pbr)
+        == (b.pc, b.s, b.p, b.a, b.x, b.y, b.dbr, b.d, b.pbr)
         && (a.e, a.stopped, a.waiting, a.irq_inhibit) == (b.e, b.stopped, b.waiting, b.irq_inhibit)
 }
 
@@ -245,7 +276,10 @@ impl Verify {
             step_timed(&mut self.shadow_cpu, &mut self.shadow_bus);
             if self.shadow_bus.frame_done && i + 1 < n {
                 // The interpreter loop would have ended the frame here; a block must stop at the same instruction.
-                self.fail(format!("block ran {} instruction(s) past the end of the frame", n - i - 1));
+                self.fail(format!(
+                    "block ran {} instruction(s) past the end of the frame",
+                    n - i - 1
+                ));
                 return;
             }
         }
@@ -253,8 +287,15 @@ impl Verify {
 
     fn fail(&mut self, what: String) {
         if self.failures.len() < 20 {
-            let ctx: Vec<String> = self.recent.iter().map(|(a, c, n)| format!("{a:06x}/{c}x{n}")).collect();
-            self.failures.push(format!("{what}\n  recent blocks (addr/ctx x insns): {}", ctx.join(" ")));
+            let ctx: Vec<String> = self
+                .recent
+                .iter()
+                .map(|(a, c, n)| format!("{a:06x}/{c}x{n}"))
+                .collect();
+            self.failures.push(format!(
+                "{what}\n  recent blocks (addr/ctx x insns): {}",
+                ctx.join(" ")
+            ));
         }
     }
 
@@ -262,7 +303,10 @@ impl Verify {
     fn compare(&mut self, cpu: &Cpu, bus: &SnesBus, full: bool, label: &str) {
         let mut d = Vec::new();
         if !cpu_eq(cpu, &self.shadow_cpu) {
-            d.push(format!("cpu: lifted {:?} interp {:?}", cpu, self.shadow_cpu));
+            d.push(format!(
+                "cpu: lifted {:?} interp {:?}",
+                cpu, self.shadow_cpu
+            ));
         }
         if full || bus.total != self.shadow_bus.total {
             d.extend(bus.diff(&self.shadow_bus));
@@ -341,7 +385,12 @@ impl crate::Snes {
                         d.stats.aborted += 1;
                         if let Some(v) = d.verify.as_deref_mut() {
                             v.shadow_steps(1);
-                            v.compare(cpu, bus, false, &format!("interrupt before block {start:06x}/{ctx}"));
+                            v.compare(
+                                cpu,
+                                bus,
+                                false,
+                                &format!("interrupt before block {start:06x}/{ctx}"),
+                            );
                         }
                         continue;
                     }
@@ -363,7 +412,12 @@ impl crate::Snes {
                         if full {
                             v.checked += 1;
                         }
-                        v.compare(cpu, bus, full, &format!("block {start:06x}/{ctx} ({n} insns, int={})", r & INT != 0));
+                        v.compare(
+                            cpu,
+                            bus,
+                            full,
+                            &format!("block {start:06x}/{ctx} ({n} insns, int={})", r & INT != 0),
+                        );
                     }
                     continue;
                 }
@@ -385,7 +439,9 @@ impl crate::Snes {
     /// After the frame's tail processing (SPC sync, audio) compare the outputs of the shadow machine.
     pub(crate) fn finish_frame_lifted(&mut self) {
         let Some(d) = self.lift.as_mut() else { return };
-        let Some(v) = d.verify.as_deref_mut() else { return };
+        let Some(v) = d.verify.as_deref_mut() else {
+            return;
+        };
         if !v.ok() {
             return;
         }

@@ -84,7 +84,9 @@ impl Gamepad {
     pub fn poll(&mut self) -> u16 {
         while let Some(ev) = self.gilrs.next_event() {
             match ev.event {
-                EventType::Connected => eprintln!("gamepad connected: {}", self.gilrs.gamepad(ev.id).name()),
+                EventType::Connected => {
+                    eprintln!("gamepad connected: {}", self.gilrs.gamepad(ev.id).name())
+                }
                 EventType::Disconnected => eprintln!("gamepad disconnected"),
                 _ => {}
             }

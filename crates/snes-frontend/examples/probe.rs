@@ -41,13 +41,21 @@ fn parse() -> Result<Args, String> {
             "--at" => a.at = v()?.parse().map_err(|_| "bad --at")?,
             "--window" => a.window = v()?.parse().map_err(|_| "bad --window")?,
             "--region" => {
-                let p: Vec<usize> = v()?.split(',').map(|s| s.parse().unwrap_or(usize::MAX)).collect();
+                let p: Vec<usize> = v()?
+                    .split(',')
+                    .map(|s| s.parse().unwrap_or(usize::MAX))
+                    .collect();
                 if p.len() != 4 || p.contains(&usize::MAX) {
                     return Err("bad --region".into());
                 }
                 a.region = (p[0], p[1], p[2], p[3]);
             }
-            "--values" => a.values = v()?.split(',').map(|s| u8::from_str_radix(s, 16).unwrap_or(0)).collect(),
+            "--values" => {
+                a.values = v()?
+                    .split(',')
+                    .map(|s| u8::from_str_radix(s, 16).unwrap_or(0))
+                    .collect()
+            }
             "--threads" => a.threads = v()?.parse().map_err(|_| "bad --threads")?,
             "--candidates" => a.all = v()? == "all",
             "--save-dir" => a.save_dir = Some(v()?.into()),
@@ -70,7 +78,13 @@ fn region_pixels(s: &snes::Snes, r: (usize, usize, usize, usize)) -> Vec<u32> {
 }
 
 /// Run frames `from+1..=from+window` with the script's keys; returns the region after the last frame.
-fn run_window(s: &mut snes::Snes, script: &mut Option<Script>, from: u64, window: u64, r: (usize, usize, usize, usize)) -> Vec<u32> {
+fn run_window(
+    s: &mut snes::Snes,
+    script: &mut Option<Script>,
+    from: u64,
+    window: u64,
+    r: (usize, usize, usize, usize),
+) -> Vec<u32> {
     for f in from + 1..=from + window {
         if let Some(sc) = script.as_mut() {
             s.set_pad(0, sc.keys_at(f));
@@ -88,7 +102,10 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let text = a.script.as_ref().map(|p| std::fs::read_to_string(p).expect("script"));
+    let text = a
+        .script
+        .as_ref()
+        .map(|p| std::fs::read_to_string(p).expect("script"));
     let new_script = || text.as_ref().map(|t| Script::parse(t).expect("script"));
     let mut base = snes::Snes::new(std::fs::read(&a.rom).expect("rom"), None).expect("machine");
     let mut sc = new_script();
@@ -110,9 +127,18 @@ fn main() {
     let cands: Vec<usize> = if a.all {
         (0..0x20000).collect()
     } else {
-        b.take_wram_read_log().into_iter().filter(|&i| b.peek_wram(i) == base.peek_wram(i)).collect()
+        b.take_wram_read_log()
+            .into_iter()
+            .filter(|&i| b.peek_wram(i) == base.peek_wram(i))
+            .collect()
     };
-    eprintln!("{} candidate bytes, region {:?}, window {} frames from {}", cands.len(), a.region, a.window, a.at);
+    eprintln!(
+        "{} candidate bytes, region {:?}, window {} frames from {}",
+        cands.len(),
+        a.region,
+        a.window,
+        a.at
+    );
     if let Some(d) = &a.save_dir {
         std::fs::create_dir_all(d).unwrap();
         write_png(&d.join("baseline.png"), b.fb(), 224).unwrap();
@@ -151,7 +177,10 @@ fn main() {
         hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
     for (addr, v, d) in &results {
-        println!("wram {addr:#07x} (was {:#04x}) <- {v:#04x}: {d} region pixels differ", base.peek_wram(*addr));
+        println!(
+            "wram {addr:#07x} (was {:#04x}) <- {v:#04x}: {d} region pixels differ",
+            base.peek_wram(*addr)
+        );
     }
     eprintln!("{} pokes changed the region", results.len());
 }

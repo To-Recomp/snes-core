@@ -59,7 +59,9 @@ pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
 /// of every frame.
 pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u64), String> {
     let mut script = match &o.script {
-        Some(p) => Some(Script::parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?),
+        Some(p) => Some(Script::parse(
+            &std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?,
+        )?),
         None => None,
     };
     if let Some(d) = &o.dump_dir {
@@ -83,7 +85,11 @@ pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u
         snes.run_frame();
         if let Some(v) = snes.verify_report() {
             if !v.ok() {
-                return Err(format!("verify FAILED at frame {f} after {} blocks:\n{}", v.blocks, v.failures.join("\n")));
+                return Err(format!(
+                    "verify FAILED at frame {f} after {} blocks:\n{}",
+                    v.blocks,
+                    v.failures.join("\n")
+                ));
             }
         }
         let rows = snes.visible_lines();
@@ -123,7 +129,10 @@ pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u
         }
     }
     if let Some(v) = snes.verify_report() {
-        eprintln!("verify: ok, {} blocks run on the shadow interpreter, {} fully compared (every {})", v.blocks, v.checked, v.every);
+        eprintln!(
+            "verify: ok, {} blocks run on the shadow interpreter, {} fully compared (every {})",
+            v.blocks, v.checked, v.every
+        );
     }
     if o.stats {
         if let Some(l) = snes.lift_stats() {
@@ -134,7 +143,15 @@ pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u
         }
         let dt = t0.elapsed().as_secs_f64();
         let c = snes.cpu_state();
-        eprintln!("{} frames in {dt:.2}s ({:.1} fps), pc={:02x}:{:04x} p={:02x} a={:04x}", o.frames, o.frames as f64 / dt, c.pbr, c.pc, c.p, c.a);
+        eprintln!(
+            "{} frames in {dt:.2}s ({:.1} fps), pc={:02x}:{:04x} p={:02x} a={:04x}",
+            o.frames,
+            o.frames as f64 / dt,
+            c.pbr,
+            c.pc,
+            c.p,
+            c.a
+        );
     }
     println!("frames={} fb_hash={fh:016x} audio_hash={ah:016x}", o.frames);
     Ok((fh, ah))
@@ -147,7 +164,9 @@ mod tests {
     /// 32 KiB LoROM that forced-blanks and spins.
     fn rom() -> Vec<u8> {
         let mut rom = vec![0u8; 0x8000];
-        let code: &[u8] = &[0x78, 0x18, 0xFB, 0xE2, 0x20, 0xA9, 0x8F, 0x8D, 0x00, 0x21, 0x80, 0xFE];
+        let code: &[u8] = &[
+            0x78, 0x18, 0xFB, 0xE2, 0x20, 0xA9, 0x8F, 0x8D, 0x00, 0x21, 0x80, 0xFE,
+        ];
         rom[..code.len()].copy_from_slice(code);
         let h = 0x7FC0;
         rom[h..h + 4].copy_from_slice(b"HEAD");
@@ -168,7 +187,11 @@ mod tests {
                 dump_every: Some(2),
                 dump_dir: dump.then(|| dir.clone()),
                 wav: dump.then(|| dir.join("a.wav")),
-                pokes: vec![Poke { frame: 2, addr: 0x40, val: 7 }],
+                pokes: vec![Poke {
+                    frame: 2,
+                    addr: 0x40,
+                    val: 7,
+                }],
                 ..Default::default()
             };
             run_headless(snes::Snes::new(rom(), None).unwrap(), o).unwrap()
