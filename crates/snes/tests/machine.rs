@@ -157,6 +157,37 @@ fn call_long_runs_a_routine_and_restores_the_cpu() {
 }
 
 #[test]
+fn call_rts_runs_a_jsr_routine_and_restores_the_cpu() {
+    let mut r = rom();
+    // $00:8200: STA $7E:0020 ; INX ; RTS
+    r[0x200..0x207].copy_from_slice(&[0xE2, 0x20, 0x8F, 0x20, 0x00, 0x7E, 0x60]);
+    let mut s = Snes::new(r, None).unwrap();
+    s.run_frame();
+    let before = s.cpu_state().clone();
+    let (n, end) = s
+        .call_rts(0x00_8200, |c| c.a = 0x5A, 1000)
+        .expect("returns");
+    assert_eq!(n, 3, "SEP, STA long, RTS");
+    assert_eq!(s.peek_wram(0x20), 0x5A);
+    assert_eq!(end.a & 0xFF, 0x5A);
+    assert_eq!(s.cpu_state(), &before);
+    s.run_frame();
+    assert_eq!(s.peek_wram(0x10), 2, "the game goes on, one more NMI");
+}
+
+#[test]
+fn stepped_frame_feeds_pc_log() {
+    let mut s = Snes::new(rom(), None).unwrap();
+    s.run_frame();
+    let mut log = snes::trace::PcLog::new(s.cpu_state());
+    s.run_frame_stepped(|c, _| log.step(c));
+    // the main loop (BRA *) and the NMI handler (INC $10 ... RTI) ran, nothing else
+    assert!(log.seen.contains(&0x00_8100), "NMI entry");
+    assert!(log.seen.iter().all(|a| (a >> 16) == 0));
+    assert!(log.seen.len() < 20);
+}
+
+#[test]
 fn call_long_gives_up_on_a_routine_that_never_returns() {
     let mut r = rom();
     r[0x200..0x202].copy_from_slice(&[0x80, 0xFE]); // BRA *
