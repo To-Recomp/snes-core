@@ -4,6 +4,7 @@
 pub mod bus;
 pub mod cart;
 pub mod lift;
+pub mod trace;
 
 pub use bus::SnesBus;
 pub use cart::{CartInfo, Cartridge, MapMode, Region};
@@ -112,19 +113,44 @@ impl Snes {
         regs: impl FnOnce(&mut Cpu),
         max_instructions: u64,
     ) -> Result<(u64, Cpu), String> {
+        self.call_routine(target, false, regs, max_instructions)
+    }
+
+    /// Like [`Snes::call_long`] for a routine that ends with `RTS` (`JSR` convention: it runs in the bank of `target`, so
+    /// `target`'s bank is also the program bank it returns in). Returns the number of instructions executed and the
+    /// registers at the `RTS`.
+    pub fn call_rts(
+        &mut self,
+        target: u32,
+        regs: impl FnOnce(&mut Cpu),
+        max_instructions: u64,
+    ) -> Result<(u64, Cpu), String> {
+        self.call_routine(target, true, regs, max_instructions)
+    }
+
+    fn call_routine(
+        &mut self,
+        target: u32,
+        rts: bool,
+        regs: impl FnOnce(&mut Cpu),
+        max_instructions: u64,
+    ) -> Result<(u64, Cpu), String> {
+        let name = if rts { "call_rts" } else { "call_long" };
         assert!(
             self.lift.is_none(),
-            "call_long needs an interpreter-only machine"
+            "{name} needs an interpreter-only machine"
         );
         if self.cpu.e {
-            return Err("call_long: emulation mode".into());
+            return Err(format!("{name}: emulation mode"));
         }
-        const SENTINEL: (u8, u16) = (0xFF, 0xFFE0); // never executed: the routine returns here (RTL adds one to the pulled PC)
+        // Never executed: the routine returns here (RTL/RTS add one to the pulled PC). An RTS stays in the bank it runs in.
+        let sentinel: (u8, u16) = (if rts { (target >> 16) as u8 } else { 0xFF }, 0xFFE0);
         let saved = self.cpu.clone();
         regs(&mut self.cpu);
-        let ret = SENTINEL.1.wrapping_sub(1);
+        let ret = sentinel.1.wrapping_sub(1);
         let mut sp = self.cpu.s;
-        for b in [SENTINEL.0, (ret >> 8) as u8, ret as u8] {
+        let pushed: &[u8] = &[sentinel.0, (ret >> 8) as u8, ret as u8];
+        for &b in if rts { &pushed[1..] } else { pushed } {
             self.bus.wram[sp as usize & 0x1FFFF] = b;
             sp = sp.wrapping_sub(1);
         }
@@ -133,12 +159,12 @@ impl Snes {
         self.cpu.pc = target as u16;
         self.cpu.waiting = false;
         let mut n = 0;
-        while (self.cpu.pbr, self.cpu.pc) != SENTINEL {
+        while (self.cpu.pbr, self.cpu.pc) != sentinel {
             if n == max_instructions {
                 let at = (self.cpu.pbr, self.cpu.pc);
                 self.cpu = saved;
                 return Err(format!(
-                    "call_long: no return after {n} instructions, at {:02x}:{:04x}",
+                    "{name}: no return after {n} instructions, at {:02x}:{:04x}",
                     at.0, at.1
                 ));
             }
