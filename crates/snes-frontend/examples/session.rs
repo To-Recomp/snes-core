@@ -13,7 +13,7 @@
 //! find HEX...            WRAM offsets of a byte string                              snap NAME / diff NAME   WRAM changes since a snapshot
 //! mark NAME / back NAME  in-memory checkpoint of the whole machine and its log
 //! break N ADDR          run up to N frames, stopping before the instruction at ADDR executes (mid-frame); poke, then `run` goes on
-//! call ADDR [a=H] [x=H] [y=H] [d=H] [p=H]   run the game's own subroutine at ADDR (JSL/RTL convention, stops at its RTL) between
+//! call ADDR [a=H] [x=H] [y=H] [d=H] [b=H] [p=H]   run the game's own subroutine at ADDR (JSL/RTL convention, stops at its RTL) between
 //!                        frames with the given registers, then restore the CPU: lets a cheat use the game's code (add a party member...)
 //! callrts ADDR [a=H] ...  same for a routine that ends with RTS (JSR convention; runs in the bank of ADDR)
 //! pcs N [BANK]           run N frames stepping instruction by instruction, list the addresses of the instructions that executed
@@ -338,7 +338,7 @@ impl Sess {
                 let mut set = Vec::new();
                 for kv in &a[1..] {
                     let (k, v) = kv.split_once('=').ok_or("reg=HEX")?;
-                    if !matches!(k, "a" | "x" | "y" | "d" | "p") {
+                    if !matches!(k, "a" | "x" | "y" | "d" | "p" | "b") {
                         return Err(format!("{cmd}: unknown register {k}"));
                     }
                     set.push((k.to_string(), parse_hex(v)? as u16));
@@ -358,6 +358,7 @@ impl Sess {
                                 "x" => c.x = *v,
                                 "y" => c.y = *v,
                                 "d" => c.d = *v,
+                                "b" => c.dbr = *v as u8,
                                 _ => c.p = *v as u8,
                             }
                         }
