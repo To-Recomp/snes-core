@@ -16,6 +16,8 @@
 //! call ADDR [a=H] [x=H] [y=H] [d=H] [b=H] [p=H]   run the game's own subroutine at ADDR (JSL/RTL convention, stops at its RTL) between
 //!                        frames with the given registers, then restore the CPU: lets a cheat use the game's code (add a party member...)
 //! callrts ADDR [a=H] ...  same for a routine that ends with RTS (JSR convention; runs in the bank of ADDR)
+//! probe ADDR [a=H] ...   like `call` (probert: like `callrts`) but on a throwaway copy of the machine: the session's machine is not
+//! probert ADDR [a=H] ...  touched. For asking the game's parsers about data (a wrong entry point runs wild, I/O reads have side effects)
 //! pcs N [BANK]           run N frames stepping instruction by instruction, list the addresses of the instructions that executed
 //! scripttrace N [DISPATCH RESUME BASE]   run N frames, list every command the game's event-script interpreter ran: frame, script
 //!                        offset, opcode, argument bytes, offset after (Tales of Phantasia: $C4:0050, $C4:0060, $7E:BFA0 by default)
@@ -332,7 +334,7 @@ impl Sess {
                 }
                 return Err(format!("{t:06x} not reached in {n} frames"));
             }
-            "call" | "callrts" => {
+            "call" | "callrts" | "probe" | "probert" => {
                 need(1)?;
                 let target = parse_hex(a[0])? as u32;
                 let mut set = Vec::new();
@@ -343,28 +345,25 @@ impl Sess {
                     }
                     set.push((k.to_string(), parse_hex(v)? as u16));
                 }
-                let call = if cmd == "call" {
-                    snes::Snes::call_long
-                } else {
-                    snes::Snes::call_rts
-                };
-                let (n, end) = call(
-                    &mut self.s,
-                    target,
-                    |c: &mut snes::Cpu| {
-                        for (k, v) in &set {
-                            match k.as_str() {
-                                "a" => c.a = *v,
-                                "x" => c.x = *v,
-                                "y" => c.y = *v,
-                                "d" => c.d = *v,
-                                "b" => c.dbr = *v as u8,
-                                _ => c.p = *v as u8,
-                            }
+                let regs = |c: &mut snes::Cpu| {
+                    for (k, v) in &set {
+                        match k.as_str() {
+                            "a" => c.a = *v,
+                            "x" => c.x = *v,
+                            "y" => c.y = *v,
+                            "d" => c.d = *v,
+                            "b" => c.dbr = *v as u8,
+                            _ => c.p = *v as u8,
                         }
-                    },
-                    20_000_000,
-                )?;
+                    }
+                };
+                let max = 20_000_000;
+                let (n, end) = match cmd {
+                    "call" => self.s.call_long(target, regs, max),
+                    "callrts" => self.s.call_rts(target, regs, max),
+                    "probe" => self.s.probe_long(target, regs, max),
+                    _ => self.s.probe_rts(target, regs, max),
+                }?;
                 return Ok(format!(
                     "returned after {n} instructions, a={:04x} x={:04x} y={:04x} carry={}\n",
                     end.a,

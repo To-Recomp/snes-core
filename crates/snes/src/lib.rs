@@ -128,6 +128,34 @@ impl Snes {
         self.call_routine(target, true, regs, max_instructions)
     }
 
+    /// [`Snes::call_long`] on a throwaway copy of the machine: this machine (RAM, I/O registers, DMA, timing, interrupt
+    /// flags) is not touched, whatever the routine reads or writes. For asking the game's own parsers questions about data
+    /// that may not be code (an I/O read such as `$4210` or `$4016` has side effects, a wrong entry point runs wild).
+    pub fn probe_long(
+        &self,
+        target: u32,
+        regs: impl FnOnce(&mut Cpu),
+        max_instructions: u64,
+    ) -> Result<(u64, Cpu), String> {
+        self.fork().call_long(target, regs, max_instructions)
+    }
+
+    /// [`Snes::call_rts`] on a throwaway copy of the machine (see [`Snes::probe_long`]).
+    pub fn probe_rts(
+        &self,
+        target: u32,
+        regs: impl FnOnce(&mut Cpu),
+        max_instructions: u64,
+    ) -> Result<(u64, Cpu), String> {
+        self.fork().call_rts(target, regs, max_instructions)
+    }
+
+    /// Side-effect free read of ROM, work RAM and battery RAM at a 24-bit address (0 for I/O and unmapped): a debugger's
+    /// view. Never use the bus's `read` for this: `$4210`, `$4211`, `$4016`, `$2139`.. and friends change state when read.
+    pub fn peek(&self, addr: u32) -> u8 {
+        self.bus.peek(addr & 0xFF_FFFF)
+    }
+
     fn call_routine(
         &mut self,
         target: u32,
