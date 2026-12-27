@@ -1,7 +1,10 @@
-//! Keyboard mapping, input scripts and memory pokes.
+//! Keyboard mapping of the plain window, input scripts and memory pokes.
+#[cfg(feature = "plain-window")]
 use snes::key;
+#[cfg(feature = "plain-window")]
 use winit::keyboard::KeyCode;
 
+#[cfg(feature = "plain-window")]
 pub fn map_key(code: KeyCode) -> u16 {
     match code {
         KeyCode::ArrowUp => key::UP,
@@ -108,6 +111,8 @@ impl Poke {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "plain-window")]
+    use snes::key;
 
     #[test]
     fn mask_holds_until_next_step() {
@@ -119,6 +124,7 @@ mod tests {
         assert!(Script::parse("x 1").is_err());
     }
 
+    #[cfg(feature = "plain-window")]
     #[test]
     fn keyboard_map_matches_design() {
         assert_eq!(map_key(KeyCode::KeyZ), key::B);

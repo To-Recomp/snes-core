@@ -3,6 +3,7 @@ pub mod audio;
 pub mod cli;
 pub mod headless;
 pub mod input;
+#[cfg(feature = "plain-window")]
 pub mod pad;
 pub mod player;
 pub mod resample;

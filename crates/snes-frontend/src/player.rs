@@ -1,12 +1,14 @@
 //! The window with the settings overlay: the SDL3 `torec_player` library of the release archive (top-recomp/overlay-player),
 //! loaded at run time. A machine without it (a development tree) plays in the winit window, without the overlay; a Rust
 //! build therefore needs no C++ toolchain and no SDL3.
+use crate::audio::{AudioOut, AudioShared};
 use libloading::Library;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Version of the library's C interface (`TOREC_PLAYER_ABI` in torec_player.h).
-const ABI: u32 = 1;
+const ABI: u32 = 2;
 
 /// Buttons by position, the bits of [`Poll::actions`] (torec_player.h).
 pub mod action {
@@ -34,7 +36,6 @@ struct Config {
     data_dir: *const c_char,
     scale: i32,
     fullscreen: i32,
-    audio_devices: *const c_char,
 }
 
 /// What the window and the devices say right now.
@@ -49,14 +50,16 @@ pub struct Poll {
     pub overlay: i32,
     /// `audio/volume`, 0..1.
     pub volume: f32,
-    /// Changes when the player picked another sound output: read it with [`Player::audio_device`].
+    /// Changes when the player picked another sound output (`audio/device`): [`Player::open_audio`] again.
     pub audio_generation: u32,
 }
 
 type OpenFn = unsafe extern "C" fn(*const Config, *mut c_char, usize) -> *mut c_void;
 type CloseFn = unsafe extern "C" fn(*mut c_void);
 type PollFn = unsafe extern "C" fn(*mut c_void, *mut Poll);
-type AudioDeviceFn = unsafe extern "C" fn(*mut c_void, *mut c_char, usize);
+type AudioOpenFn = unsafe extern "C" fn(*mut c_void) -> i32;
+type AudioStartFn = unsafe extern "C" fn(*mut c_void, AudioCallback, *mut c_void);
+type AudioCallback = unsafe extern "C" fn(*mut c_void, *mut f32, i32);
 type PresentFn = unsafe extern "C" fn(*mut c_void, *const u32, i32, i32);
 
 pub struct Player {
@@ -64,7 +67,10 @@ pub struct Player {
     close: CloseFn,
     poll: PollFn,
     present: PresentFn,
-    audio_device: AudioDeviceFn,
+    audio_open: AudioOpenFn,
+    audio_start: AudioStartFn,
+    /// What the sound callback reads; the library stops calling it before it is let go.
+    audio_keep: Option<Arc<AudioShared>>,
     _lib: Library,
 }
 
@@ -78,8 +84,6 @@ pub struct Window<'a> {
     pub scale: u32,
     /// Command-line override of `video/fullscreen` (None = the setting).
     pub fullscreen: Option<bool>,
-    /// The sound outputs of this machine, for the overlay's list.
-    pub audio_devices: &'a [String],
 }
 
 fn library_name() -> &'static str {
@@ -118,8 +122,8 @@ impl Player {
             let close = *lib.get::<CloseFn>(b"torec_player_close").map_err(|e| e.to_string())?;
             let poll = *lib.get::<PollFn>(b"torec_player_poll").map_err(|e| e.to_string())?;
             let present = *lib.get::<PresentFn>(b"torec_player_present").map_err(|e| e.to_string())?;
-            let audio_device = *lib.get::<AudioDeviceFn>(b"torec_player_audio_device").map_err(|e| e.to_string())?;
-            let devices = CString::new(w.audio_devices.join("\n").replace('\0', "")).unwrap();
+            let audio_open = *lib.get::<AudioOpenFn>(b"torec_player_audio_open").map_err(|e| e.to_string())?;
+            let audio_start = *lib.get::<AudioStartFn>(b"torec_player_audio_start").map_err(|e| e.to_string())?;
             let title = CString::new(w.title.replace('\0', "")).unwrap();
             let env = |k: &str| std::env::var_os(k).and_then(|v| CString::new(v.to_string_lossy().into_owned()).ok());
             let (manifest, data) = (env("TOREC_MANIFEST"), env("RECOMPLAUNCHER_DATA"));
@@ -132,14 +136,13 @@ impl Player {
                 data_dir: data.as_ref().map_or(std::ptr::null(), |m| m.as_ptr()),
                 scale: w.scale as i32,
                 fullscreen: w.fullscreen.map_or(-1, |f| f as i32),
-                audio_devices: devices.as_ptr(),
             };
             let mut err = [0 as c_char; 512];
             let raw = open(&cfg, err.as_mut_ptr(), err.len());
             if raw.is_null() {
                 return Err(CStr::from_ptr(err.as_ptr()).to_string_lossy().into_owned());
             }
-            Ok(Some(Player { raw, close, poll, present, audio_device, _lib: lib }))
+            Ok(Some(Player { raw, close, poll, present, audio_open, audio_start, audio_keep: None, _lib: lib }))
         }
     }
 
@@ -151,15 +154,21 @@ impl Player {
         p
     }
 
-    /// The sound output the setting `audio/device` names (None = the system's default).
-    pub fn audio_device(&mut self) -> Option<String> {
-        let mut buf = [0 as c_char; 256];
-        // SAFETY: the library writes a NUL-terminated string of at most buf.len() bytes.
-        let name = unsafe {
-            (self.audio_device)(self.raw, buf.as_mut_ptr(), buf.len());
-            CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()
-        };
-        (!name.is_empty()).then_some(name)
+    /// Opens the sound output the setting `audio/device` names (the system's default when it is empty or gone) and plays the emulator's
+    /// samples through it; the one opened before is closed first. None when there is no sound output.
+    pub fn open_audio(&mut self) -> Option<AudioOut> {
+        // SAFETY: `raw` is the open player; the library stops the old stream before `audio_open` returns.
+        let rate = unsafe { (self.audio_open)(self.raw) };
+        self.audio_keep = None;
+        if rate <= 0 {
+            return None;
+        }
+        let out = AudioOut::with_rate(rate as u32);
+        let shared = Arc::new(out.shared());
+        // SAFETY: the callback reads `shared`, which `audio_keep` keeps until the stream is closed (next open, or drop).
+        unsafe { (self.audio_start)(self.raw, render, Arc::as_ptr(&shared) as *mut c_void) };
+        self.audio_keep = Some(shared);
+        Some(out)
     }
 
     /// Shows a picture (0x00RRGGBB, `width` x `height`, top row first) with the overlay over it.
@@ -172,7 +181,15 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        // SAFETY: `raw` is closed once, before the library is unloaded (`_lib` drops after this).
+        // SAFETY: `raw` is closed once, which stops the sound callback, before its data (`audio_keep`) and the library (`_lib`) go.
         unsafe { (self.close)(self.raw) };
+        self.audio_keep = None;
     }
+}
+
+/// The sound callback of the library: the emulator's queue, resampled to the device and scaled by the volume.
+unsafe extern "C" fn render(user: *mut c_void, out: *mut f32, frames: i32) {
+    // SAFETY: `user` is the `AudioShared` kept alive by the player while the stream runs; `out` holds `frames` stereo frames.
+    let (shared, out) = unsafe { (&*(user as *const AudioShared), std::slice::from_raw_parts_mut(out, frames as usize * 2)) };
+    shared.render(out);
 }
