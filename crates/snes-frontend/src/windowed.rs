@@ -230,7 +230,9 @@ impl App {
                     let rows = self.snes.visible_lines();
                     player.present(&self.snes.fb()[..FB_W * rows], FB_W, rows);
                 }
-                Tick::Idle => std::thread::sleep((self.next_frame - now).min(Duration::from_millis(2))),
+                Tick::Idle => {
+                    std::thread::sleep((self.next_frame - now).min(Duration::from_millis(2)))
+                }
             }
         }
     }
@@ -265,7 +267,10 @@ fn map_actions(a: u32) -> u16 {
         (SELECT, key::SELECT),
     ]
     .iter()
-    .fold(0, |k, &(bit, snes_key)| if a & bit != 0 { k | snes_key } else { k })
+    .fold(
+        0,
+        |k, &(bit, snes_key)| if a & bit != 0 { k | snes_key } else { k },
+    )
 }
 
 pub fn run_windowed(snes: snes::Snes, opts: WindowOpts) -> Result<(), String> {
@@ -341,7 +346,10 @@ mod tests {
         assert_eq!(map_actions(WEST), key::Y);
         assert_eq!(map_actions(NORTH), key::X);
         assert_eq!(map_actions(L1 | R1), key::L | key::R);
-        assert_eq!(map_actions(UP | RIGHT | START | SELECT), key::UP | key::RIGHT | key::START | key::SELECT);
+        assert_eq!(
+            map_actions(UP | RIGHT | START | SELECT),
+            key::UP | key::RIGHT | key::START | key::SELECT
+        );
         assert_eq!(map_actions(1 << 10 | 1 << 11), 0, "L2 and R2 do nothing");
     }
 }

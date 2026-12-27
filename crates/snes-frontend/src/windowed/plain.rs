@@ -106,7 +106,8 @@ impl ApplicationHandler for App {
         };
         let w = Arc::new(el.create_window(attrs).expect("window"));
         let ctx = softbuffer::Context::new(w.clone()).expect("softbuffer context");
-        self.plain.surface = Some(softbuffer::Surface::new(&ctx, w.clone()).expect("softbuffer surface"));
+        self.plain.surface =
+            Some(softbuffer::Surface::new(&ctx, w.clone()).expect("softbuffer surface"));
         self.plain.window = Some(w);
         self.next_frame = Instant::now();
         self.last_frame = self.next_frame;
@@ -128,7 +129,9 @@ impl ApplicationHandler for App {
                         KeyCode::AltLeft | KeyCode::AltRight => self.plain.alt = pressed,
                         KeyCode::Tab => self.fast_key = pressed,
                         KeyCode::F11 | KeyCode::Enter
-                            if pressed && !event.repeat && (c == KeyCode::F11 || self.plain.alt) =>
+                            if pressed
+                                && !event.repeat
+                                && (c == KeyCode::F11 || self.plain.alt) =>
                         {
                             self.toggle_fullscreen();
                             return;
@@ -162,7 +165,9 @@ impl ApplicationHandler for App {
     }
 }
 
-
 pub(super) fn run(app: &mut App) -> Result<(), String> {
-    EventLoop::new().map_err(|e| e.to_string())?.run_app(app).map_err(|e| e.to_string())
+    EventLoop::new()
+        .map_err(|e| e.to_string())?
+        .run_app(app)
+        .map_err(|e| e.to_string())
 }

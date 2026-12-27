@@ -113,19 +113,38 @@ impl Player {
         // SAFETY: the library is the one our own release ships; its entry points are declared in torec_player.h.
         unsafe {
             let lib = Library::new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let abi: libloading::Symbol<unsafe extern "C" fn() -> u32> =
-                lib.get(b"torec_player_abi").map_err(|e| format!("{}: {e}", path.display()))?;
+            let abi: libloading::Symbol<unsafe extern "C" fn() -> u32> = lib
+                .get(b"torec_player_abi")
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             if abi() != ABI {
-                return Err(format!("{} has interface version {}, this player wants {ABI}", path.display(), abi()));
+                return Err(format!(
+                    "{} has interface version {}, this player wants {ABI}",
+                    path.display(),
+                    abi()
+                ));
             }
-            let open: libloading::Symbol<OpenFn> = lib.get(b"torec_player_open").map_err(|e| e.to_string())?;
-            let close = *lib.get::<CloseFn>(b"torec_player_close").map_err(|e| e.to_string())?;
-            let poll = *lib.get::<PollFn>(b"torec_player_poll").map_err(|e| e.to_string())?;
-            let present = *lib.get::<PresentFn>(b"torec_player_present").map_err(|e| e.to_string())?;
-            let audio_open = *lib.get::<AudioOpenFn>(b"torec_player_audio_open").map_err(|e| e.to_string())?;
-            let audio_start = *lib.get::<AudioStartFn>(b"torec_player_audio_start").map_err(|e| e.to_string())?;
+            let open: libloading::Symbol<OpenFn> =
+                lib.get(b"torec_player_open").map_err(|e| e.to_string())?;
+            let close = *lib
+                .get::<CloseFn>(b"torec_player_close")
+                .map_err(|e| e.to_string())?;
+            let poll = *lib
+                .get::<PollFn>(b"torec_player_poll")
+                .map_err(|e| e.to_string())?;
+            let present = *lib
+                .get::<PresentFn>(b"torec_player_present")
+                .map_err(|e| e.to_string())?;
+            let audio_open = *lib
+                .get::<AudioOpenFn>(b"torec_player_audio_open")
+                .map_err(|e| e.to_string())?;
+            let audio_start = *lib
+                .get::<AudioStartFn>(b"torec_player_audio_start")
+                .map_err(|e| e.to_string())?;
             let title = CString::new(w.title.replace('\0', "")).unwrap();
-            let env = |k: &str| std::env::var_os(k).and_then(|v| CString::new(v.to_string_lossy().into_owned()).ok());
+            let env = |k: &str| {
+                std::env::var_os(k)
+                    .and_then(|v| CString::new(v.to_string_lossy().into_owned()).ok())
+            };
             let (manifest, data) = (env("TOREC_MANIFEST"), env("RECOMPLAUNCHER_DATA"));
             let cfg = Config {
                 abi: ABI,
@@ -142,7 +161,16 @@ impl Player {
             if raw.is_null() {
                 return Err(CStr::from_ptr(err.as_ptr()).to_string_lossy().into_owned());
             }
-            Ok(Some(Player { raw, close, poll, present, audio_open, audio_start, audio_keep: None, _lib: lib }))
+            Ok(Some(Player {
+                raw,
+                close,
+                poll,
+                present,
+                audio_open,
+                audio_start,
+                audio_keep: None,
+                _lib: lib,
+            }))
         }
     }
 
@@ -190,6 +218,11 @@ impl Drop for Player {
 /// The sound callback of the library: the emulator's queue, resampled to the device and scaled by the volume.
 unsafe extern "C" fn render(user: *mut c_void, out: *mut f32, frames: i32) {
     // SAFETY: `user` is the `AudioShared` kept alive by the player while the stream runs; `out` holds `frames` stereo frames.
-    let (shared, out) = unsafe { (&*(user as *const AudioShared), std::slice::from_raw_parts_mut(out, frames as usize * 2)) };
+    let (shared, out) = unsafe {
+        (
+            &*(user as *const AudioShared),
+            std::slice::from_raw_parts_mut(out, frames as usize * 2),
+        )
+    };
     shared.render(out);
 }
