@@ -79,7 +79,7 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
                 w.stats = true;
             }
             "--no-audio" => w.no_audio = true,
-            "--scale" => w.scale = val("--scale")?.parse().map_err(|_| "bad --scale")?,
+            "--scale" => w.scale = Some(val("--scale")?.parse().map_err(|_| "bad --scale")?),
             "--save" => save = Some(val("--save")?.into()),
             "-h" | "--help" => {
                 println!("{usage}");

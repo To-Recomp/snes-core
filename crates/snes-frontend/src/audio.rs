@@ -1,15 +1,17 @@
-//! cpal output: the emulator pushes 32000 Hz stereo frames into a shared queue; the device callback
-//! pulls from it, resampling linearly to the device rate.
+//! Sound output: the emulator pushes 32000 Hz stereo frames into a shared queue; the device callback
+//! pulls from it, resampling linearly to the device rate. The device is cpal's (feature `plain-window`) or the `torec_player` library's (SDL3).
 //!
 //! The emulator is paced by the system clock and the sound card runs on its own, so the two never
 //! agree exactly. [`Pipe`] keeps the queue near a target fill by nudging the resampling ratio by a
 //! fraction of a percent (inaudible), instead of letting the queue run dry or overflow.
 use crate::resample::Resampler;
 use crate::AUDIO_RATE;
+#[cfg(feature = "plain-window")]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(feature = "plain-window")]
 use cpal::{FromSample, SizedSample};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Queue fill the rate control aims for (60 ms): about three emulated frames plus the device period.
@@ -108,51 +110,59 @@ impl Pipe {
     }
 }
 
+/// What a sound callback needs: the queue, the volume and a scratch buffer.
+pub struct AudioShared {
+    pipe: Arc<Mutex<Pipe>>,
+    gain: Arc<AtomicU32>,
+    scratch: Mutex<Vec<[i16; 2]>>,
+}
+
+impl AudioShared {
+    /// Fills interleaved stereo `out` with device-rate frames.
+    pub fn render(&self, out: &mut [f32]) {
+        let mut tmp = self.scratch.lock().unwrap();
+        tmp.resize(out.len() / 2, [0, 0]);
+        self.pipe.lock().unwrap().render(&mut tmp);
+        let g = f32::from_bits(self.gain.load(Ordering::Relaxed));
+        for (o, s) in out.chunks_exact_mut(2).zip(tmp.iter()) {
+            o[0] = s[0] as f32 / 32768.0 * g;
+            o[1] = s[1] as f32 / 32768.0 * g;
+        }
+    }
+}
+
 pub struct AudioOut {
-    _stream: cpal::Stream,
+    /// The device stream of the plain window (cpal); the library's stream lives in the library.
+    _stream: Option<Box<dyn std::any::Any>>,
     pipe: Arc<Mutex<Pipe>>,
     counters: Arc<AudioCounters>,
+    gain: Arc<AtomicU32>,
 }
 
 impl AudioOut {
-    /// None (with a message on stderr) if there is no usable output device.
-    pub fn new() -> Option<AudioOut> {
-        match Self::try_new() {
-            Ok(a) => Some(a),
-            Err(e) => {
-                eprintln!("audio disabled: {e}");
-                None
-            }
+    /// A queue for a device of `rate` Hz that something else plays.
+    pub fn with_rate(rate: u32) -> AudioOut {
+        let counters = Arc::new(AudioCounters::default());
+        AudioOut {
+            _stream: None,
+            pipe: Arc::new(Mutex::new(Pipe::new(rate, counters.clone()))),
+            counters,
+            gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
         }
     }
 
-    fn try_new() -> Result<AudioOut, String> {
-        let host = cpal::default_host();
-        let dev = host.default_output_device().ok_or("no output device")?;
-        let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
-        let counters = Arc::new(AudioCounters::default());
-        let rate = cfg.sample_rate().0;
-        let ch = cfg.channels() as usize;
-        let pipe = Arc::new(Mutex::new(Pipe::new(rate, counters.clone())));
-        let sc: cpal::StreamConfig = cfg.clone().into();
-        let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => build::<f32>(&dev, &sc, pipe.clone(), ch),
-            cpal::SampleFormat::I16 => build::<i16>(&dev, &sc, pipe.clone(), ch),
-            cpal::SampleFormat::U16 => build::<u16>(&dev, &sc, pipe.clone(), ch),
-            cpal::SampleFormat::I32 => build::<i32>(&dev, &sc, pipe.clone(), ch),
-            f => return Err(format!("unsupported sample format {f:?}")),
-        }?;
-        stream.play().map_err(|e| e.to_string())?;
-        eprintln!(
-            "audio: {} @ {rate} Hz, {ch} ch, {:?}",
-            dev.name().unwrap_or_else(|_| "unnamed device".into()),
-            cfg.sample_format()
-        );
-        Ok(AudioOut {
-            _stream: stream,
-            pipe,
-            counters,
-        })
+    pub fn shared(&self) -> AudioShared {
+        AudioShared {
+            pipe: self.pipe.clone(),
+            gain: self.gain.clone(),
+            scratch: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The volume setting, 0..1 (perceived loudness: the gain is its square); 1 leaves the samples as they are.
+    pub fn set_volume(&self, volume: f32) {
+        let v = volume.clamp(0.0, 1.0);
+        self.gain.store((v * v).to_bits(), Ordering::Relaxed);
     }
 
     /// Queue interleaved stereo i16 at the source rate.
@@ -175,20 +185,61 @@ impl AudioOut {
     }
 }
 
+#[cfg(feature = "plain-window")]
+impl AudioOut {
+    /// None (with a message on stderr) if there is no usable output device.
+    pub fn new() -> Option<AudioOut> {
+        match Self::try_new() {
+            Ok(a) => Some(a),
+            Err(e) => {
+                eprintln!("audio disabled: {e}");
+                None
+            }
+        }
+    }
+
+    fn try_new() -> Result<AudioOut, String> {
+        let host = cpal::default_host();
+        let dev = host.default_output_device().ok_or("no output device")?;
+        let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
+        let rate = cfg.sample_rate().0;
+        let ch = cfg.channels() as usize;
+        let mut out = AudioOut::with_rate(rate);
+        let shared = Arc::new(out.shared());
+        let sc: cpal::StreamConfig = cfg.clone().into();
+        let stream = match cfg.sample_format() {
+            cpal::SampleFormat::F32 => build::<f32>(&dev, &sc, shared, ch),
+            cpal::SampleFormat::I16 => build::<i16>(&dev, &sc, shared, ch),
+            cpal::SampleFormat::U16 => build::<u16>(&dev, &sc, shared, ch),
+            cpal::SampleFormat::I32 => build::<i32>(&dev, &sc, shared, ch),
+            f => return Err(format!("unsupported sample format {f:?}")),
+        }?;
+        stream.play().map_err(|e| e.to_string())?;
+        eprintln!(
+            "audio: {} @ {rate} Hz, {ch} ch, {:?}",
+            dev.name().unwrap_or_else(|_| "unnamed device".into()),
+            cfg.sample_format()
+        );
+        out._stream = Some(Box::new(stream));
+        Ok(out)
+    }
+}
+
+#[cfg(feature = "plain-window")]
 fn build<T: SizedSample + FromSample<f32>>(
     dev: &cpal::Device,
     cfg: &cpal::StreamConfig,
-    pipe: Arc<Mutex<Pipe>>,
+    shared: Arc<AudioShared>,
     ch: usize,
 ) -> Result<cpal::Stream, String> {
-    let mut tmp: Vec<[i16; 2]> = Vec::new();
+    let mut tmp: Vec<f32> = Vec::new();
     dev.build_output_stream(
         cfg,
         move |data: &mut [T], _| {
-            tmp.resize(data.len() / ch, [0, 0]);
-            pipe.lock().unwrap().render(&mut tmp);
-            for (frame, s) in data.chunks_mut(ch).zip(tmp.iter()) {
-                let (l, r) = (s[0] as f32 / 32768.0, s[1] as f32 / 32768.0);
+            tmp.resize(data.len() / ch * 2, 0.0);
+            shared.render(&mut tmp);
+            for (frame, s) in data.chunks_mut(ch).zip(tmp.chunks_exact(2)) {
+                let (l, r) = (s[0], s[1]);
                 for (i, o) in frame.iter_mut().enumerate() {
                     let v = match (ch, i) {
                         (1, _) => (l + r) * 0.5,
