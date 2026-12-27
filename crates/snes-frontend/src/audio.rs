@@ -9,7 +9,7 @@ use crate::AUDIO_RATE;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Queue fill the rate control aims for (60 ms): about three emulated frames plus the device period.
@@ -108,16 +108,30 @@ impl Pipe {
     }
 }
 
+/// Names of the sound outputs of this machine.
+pub fn output_devices() -> Vec<String> {
+    cpal::default_host()
+        .output_devices()
+        .map(|d| d.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default()
+}
+
 pub struct AudioOut {
     _stream: cpal::Stream,
     pipe: Arc<Mutex<Pipe>>,
     counters: Arc<AudioCounters>,
+    gain: Arc<AtomicU32>,
 }
 
 impl AudioOut {
     /// None (with a message on stderr) if there is no usable output device.
     pub fn new() -> Option<AudioOut> {
-        match Self::try_new() {
+        Self::open(None)
+    }
+
+    /// The output called `device` (the `audio/device` setting; the default one when it is None or no longer exists).
+    pub fn open(device: Option<&str>) -> Option<AudioOut> {
+        match Self::try_new(device) {
             Ok(a) => Some(a),
             Err(e) => {
                 eprintln!("audio disabled: {e}");
@@ -126,20 +140,30 @@ impl AudioOut {
         }
     }
 
-    fn try_new() -> Result<AudioOut, String> {
+    fn try_new(device: Option<&str>) -> Result<AudioOut, String> {
         let host = cpal::default_host();
-        let dev = host.default_output_device().ok_or("no output device")?;
+        let named = device.and_then(|n| {
+            let found = host.output_devices().ok()?.find(|d| d.name().is_ok_and(|x| x == n));
+            if found.is_none() {
+                eprintln!("audio: output \"{n}\" not found, using the default");
+            }
+            found
+        });
+        let dev = named
+            .or_else(|| host.default_output_device())
+            .ok_or("no output device")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
         let counters = Arc::new(AudioCounters::default());
         let rate = cfg.sample_rate().0;
         let ch = cfg.channels() as usize;
         let pipe = Arc::new(Mutex::new(Pipe::new(rate, counters.clone())));
+        let gain = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let sc: cpal::StreamConfig = cfg.clone().into();
         let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => build::<f32>(&dev, &sc, pipe.clone(), ch),
-            cpal::SampleFormat::I16 => build::<i16>(&dev, &sc, pipe.clone(), ch),
-            cpal::SampleFormat::U16 => build::<u16>(&dev, &sc, pipe.clone(), ch),
-            cpal::SampleFormat::I32 => build::<i32>(&dev, &sc, pipe.clone(), ch),
+            cpal::SampleFormat::F32 => build::<f32>(&dev, &sc, pipe.clone(), ch, gain.clone()),
+            cpal::SampleFormat::I16 => build::<i16>(&dev, &sc, pipe.clone(), ch, gain.clone()),
+            cpal::SampleFormat::U16 => build::<u16>(&dev, &sc, pipe.clone(), ch, gain.clone()),
+            cpal::SampleFormat::I32 => build::<i32>(&dev, &sc, pipe.clone(), ch, gain.clone()),
             f => return Err(format!("unsupported sample format {f:?}")),
         }?;
         stream.play().map_err(|e| e.to_string())?;
@@ -152,12 +176,19 @@ impl AudioOut {
             _stream: stream,
             pipe,
             counters,
+            gain,
         })
     }
 
     /// Queue interleaved stereo i16 at the source rate.
     pub fn push(&self, samples: &[i16]) {
         self.pipe.lock().unwrap().push(samples);
+    }
+
+    /// The volume setting, 0..1 (perceived loudness: the gain is its square); 1 leaves the samples as they are.
+    pub fn set_volume(&self, volume: f32) {
+        let v = volume.clamp(0.0, 1.0);
+        self.gain.store((v * v).to_bits(), Ordering::Relaxed);
     }
 
     /// Source frames currently buffered.
@@ -180,6 +211,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     cfg: &cpal::StreamConfig,
     pipe: Arc<Mutex<Pipe>>,
     ch: usize,
+    gain: Arc<AtomicU32>,
 ) -> Result<cpal::Stream, String> {
     let mut tmp: Vec<[i16; 2]> = Vec::new();
     dev.build_output_stream(
@@ -187,8 +219,9 @@ fn build<T: SizedSample + FromSample<f32>>(
         move |data: &mut [T], _| {
             tmp.resize(data.len() / ch, [0, 0]);
             pipe.lock().unwrap().render(&mut tmp);
+            let g = f32::from_bits(gain.load(Ordering::Relaxed));
             for (frame, s) in data.chunks_mut(ch).zip(tmp.iter()) {
-                let (l, r) = (s[0] as f32 / 32768.0, s[1] as f32 / 32768.0);
+                let (l, r) = (s[0] as f32 / 32768.0 * g, s[1] as f32 / 32768.0 * g);
                 for (i, o) in frame.iter_mut().enumerate() {
                     let v = match (ch, i) {
                         (1, _) => (l + r) * 0.5,

@@ -4,6 +4,7 @@ pub mod cli;
 pub mod headless;
 pub mod input;
 pub mod pad;
+pub mod player;
 pub mod resample;
 pub mod save;
 pub mod windowed;

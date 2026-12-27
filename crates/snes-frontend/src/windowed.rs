@@ -1,8 +1,9 @@
 //! winit + softbuffer window with cpal audio and frame pacing.
-use crate::audio::AudioOut;
+use crate::audio::{output_devices, AudioOut};
 use crate::headless::wav_bytes;
 use crate::input::{map_key, Poke, Script};
 use crate::pad::Gamepad;
+use crate::player::{Player, Window};
 use crate::save::write_save;
 use crate::FB_W;
 use std::num::NonZeroU32;
@@ -16,14 +17,16 @@ use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::KeyCode;
 use winit::keyboard::PhysicalKey;
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{Fullscreen, Window as WinitWindow, WindowId};
 
 pub struct WindowOpts {
     pub title: String,
-    pub scale: u32,
+    /// `--scale`; None = the `video/scale` setting (3 in the plain window).
+    pub scale: Option<u32>,
     pub save_path: Option<PathBuf>,
     pub no_audio: bool,
     pub stats: bool,
+    /// `--fullscreen` (the plain window; the player's setting `video/fullscreen` otherwise).
     pub fullscreen: bool,
     /// Emulation speed against real time (1.0 = real time, 0 = as fast as possible, no sound); Tab held = 4x.
     pub speed: f64,
@@ -40,7 +43,7 @@ impl Default for WindowOpts {
     fn default() -> Self {
         WindowOpts {
             title: "snes".into(),
-            scale: 3,
+            scale: None,
             save_path: None,
             no_audio: false,
             stats: false,
@@ -54,11 +57,17 @@ impl Default for WindowOpts {
     }
 }
 
+enum Tick {
+    Idle,
+    Ran,
+    Exit,
+}
+
 struct App {
     snes: snes::Snes,
     opts: WindowOpts,
-    window: Option<Arc<Window>>,
-    surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
+    window: Option<Arc<WinitWindow>>,
+    surface: Option<softbuffer::Surface<Arc<WinitWindow>, Arc<WinitWindow>>>,
     audio: Option<AudioOut>,
     pad: Option<Gamepad>,
     keys: u16,
@@ -144,6 +153,40 @@ impl App {
         elapsed
     }
 
+    /// One wake-up of the pacing loop: runs the frame that is due, if any.
+    fn tick(&mut self, now: Instant) -> Tick {
+        let speed = if self.fast_key { 4.0 } else { self.opts.speed };
+        if speed != self.cur_speed {
+            self.cur_speed = speed;
+            if let Some(a) = &self.audio {
+                a.clear();
+            }
+            self.next_frame = now;
+        }
+        if now < self.next_frame {
+            return Tick::Idle;
+        }
+        // Unlimited speed runs frames for ~10 ms per wake-up so the window keeps being served.
+        let end = now + Duration::from_millis(10);
+        loop {
+            if self.opts.max_frames.is_some_and(|m| self.frames >= m) {
+                return Tick::Exit;
+            }
+            let elapsed = self.frame();
+            if speed > 0.0 {
+                self.next_frame += self.frame_dur.mul_f64(elapsed as f64 / speed);
+                if self.next_frame + Duration::from_millis(100) < now {
+                    self.next_frame = now;
+                }
+                break;
+            }
+            if Instant::now() >= end {
+                break;
+            }
+        }
+        Tick::Ran
+    }
+
     fn toggle_fullscreen(&mut self) {
         if let Some(w) = &self.window {
             let on = w.fullscreen().is_some();
@@ -197,11 +240,12 @@ impl ApplicationHandler for App {
             return;
         }
         let rows = self.snes.visible_lines() as u32;
-        let attrs = Window::default_attributes()
+        let scale = self.opts.scale.unwrap_or(3);
+        let attrs = WinitWindow::default_attributes()
             .with_title(self.opts.title.clone())
             .with_inner_size(LogicalSize::new(
-                (FB_W as u32 * self.opts.scale) as f64,
-                (rows * self.opts.scale) as f64,
+                (FB_W as u32 * scale) as f64,
+                (rows * scale) as f64,
             ));
         let attrs = if self.opts.fullscreen {
             attrs.with_fullscreen(Some(Fullscreen::Borderless(None)))
@@ -253,54 +297,103 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        let now = Instant::now();
-        let speed = if self.fast_key { 4.0 } else { self.opts.speed };
-        if speed != self.cur_speed {
-            self.cur_speed = speed;
-            if let Some(a) = &self.audio {
-                a.clear();
-            }
-            self.next_frame = now;
-        }
-        if now >= self.next_frame {
-            // Unlimited speed runs frames for ~10 ms per wake-up so the window keeps being served.
-            let end = now + Duration::from_millis(10);
-            loop {
-                if self.opts.max_frames.is_some_and(|m| self.frames >= m) {
-                    el.exit();
-                    return;
-                }
-                let elapsed = self.frame();
-                if speed > 0.0 {
-                    self.next_frame += self.frame_dur.mul_f64(elapsed as f64 / speed);
-                    if self.next_frame + Duration::from_millis(100) < now {
-                        self.next_frame = now;
-                    }
-                    break;
-                }
-                if Instant::now() >= end {
-                    break;
+        match self.tick(Instant::now()) {
+            Tick::Exit => return el.exit(),
+            Tick::Ran => {
+                if let Some(w) = &self.window {
+                    w.request_redraw();
                 }
             }
-            if let Some(w) = &self.window {
-                w.request_redraw();
-            }
+            Tick::Idle => {}
         }
         el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }
 }
 
+impl App {
+    /// Plays in the window of the `torec_player` library: its keyboard and pads (through the bindings of settings.toml), its overlay.
+    fn run_player(&mut self, mut player: Player) {
+        self.next_frame = Instant::now();
+        self.last_frame = self.next_frame;
+        let mut audio_generation = player.poll().audio_generation;
+        loop {
+            let st = player.poll();
+            if st.quit != 0 {
+                break;
+            }
+            self.keys = map_actions(st.actions);
+            self.fast_key = st.fast != 0;
+            if st.audio_generation != audio_generation && !self.opts.no_audio {
+                audio_generation = st.audio_generation;
+                self.audio = AudioOut::open(player.audio_device().as_deref());
+            }
+            if let Some(a) = &self.audio {
+                a.set_volume(st.volume);
+            }
+            let now = Instant::now();
+            match self.tick(now) {
+                Tick::Exit => break,
+                Tick::Ran => {
+                    let rows = self.snes.visible_lines();
+                    player.present(&self.snes.fb()[..FB_W * rows], FB_W, rows);
+                }
+                Tick::Idle => std::thread::sleep((self.next_frame - now).min(Duration::from_millis(2))),
+            }
+        }
+    }
+}
+
+/// The console's buttons from the player's positional ones: the bottom button is B, the right one A, the left Y, the top X.
+fn map_actions(a: u32) -> u16 {
+    use crate::player::action::*;
+    use snes::key;
+    [
+        (UP, key::UP),
+        (DOWN, key::DOWN),
+        (LEFT, key::LEFT),
+        (RIGHT, key::RIGHT),
+        (SOUTH, key::B),
+        (EAST, key::A),
+        (WEST, key::Y),
+        (NORTH, key::X),
+        (L1, key::L),
+        (R1, key::R),
+        (START, key::START),
+        (SELECT, key::SELECT),
+    ]
+    .iter()
+    .fold(0, |k, &(bit, snes_key)| if a & bit != 0 { k | snes_key } else { k })
+}
+
 pub fn run_windowed(snes: snes::Snes, opts: WindowOpts) -> Result<(), String> {
-    let audio = if opts.no_audio { None } else { AudioOut::new() };
-    let el = EventLoop::new().map_err(|e| e.to_string())?;
     let frame_dur = Duration::from_secs_f64(1.0 / snes.fps());
+    let player = match Player::open(&Window {
+        title: &opts.title,
+        width: FB_W,
+        height: snes.visible_lines(),
+        scale: opts.scale.unwrap_or(0),
+        fullscreen: opts.fullscreen.then_some(true),
+        audio_devices: &if opts.no_audio { Vec::new() } else { output_devices() },
+    }) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("settings overlay unavailable ({e}): plain window");
+            None
+        }
+    };
+    let mut player = player;
+    let audio = if opts.no_audio {
+        None
+    } else {
+        AudioOut::open(player.as_mut().and_then(|p| p.audio_device()).as_deref())
+    };
     let mut app = App {
         snes,
         opts,
         window: None,
         surface: None,
         audio,
-        pad: Gamepad::new(),
+        pad: if player.is_none() { Gamepad::new() } else { None },
         keys: 0,
         alt: false,
         fast_key: false,
@@ -318,7 +411,13 @@ pub fn run_windowed(snes: snes::Snes, opts: WindowOpts) -> Result<(), String> {
         next_poke: 0,
     };
     app.opts.pokes.sort_by_key(|p| p.frame);
-    el.run_app(&mut app).map_err(|e| e.to_string())?;
+    match player {
+        Some(p) => app.run_player(p),
+        None => EventLoop::new()
+            .map_err(|e| e.to_string())?
+            .run_app(&mut app)
+            .map_err(|e| e.to_string())?,
+    }
     if let Some(p) = &app.opts.wav {
         std::fs::write(p, wav_bytes(&app.recorded)).map_err(|e| format!("{}: {e}", p.display()))?;
     }
@@ -328,4 +427,22 @@ pub fn run_windowed(snes: snes::Snes, opts: WindowOpts) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::action::*;
+    use snes::key;
+
+    #[test]
+    fn positional_buttons_map_to_the_super_famicom_pad() {
+        assert_eq!(map_actions(SOUTH), key::B);
+        assert_eq!(map_actions(EAST), key::A);
+        assert_eq!(map_actions(WEST), key::Y);
+        assert_eq!(map_actions(NORTH), key::X);
+        assert_eq!(map_actions(L1 | R1), key::L | key::R);
+        assert_eq!(map_actions(UP | RIGHT | START | SELECT), key::UP | key::RIGHT | key::START | key::SELECT);
+        assert_eq!(map_actions(1 << 10 | 1 << 11), 0, "L2 and R2 do nothing");
+    }
 }
