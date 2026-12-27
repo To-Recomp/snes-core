@@ -76,7 +76,7 @@ mod plain {
     }
 
     pub(super) fn run(_app: &mut App) -> Result<(), String> {
-        Err("no window: the torec_player library was not found (playerlib/ of the release archive, $TOREC_PLAYER_LIB) and this build has no plain window".into())
+        Err("no window: this build plays only in the window of the torec_player library (playerlib/ of the release archive, $TOREC_PLAYER_LIB with $TOREC_MANIFEST), which was not found or could not open one (see above)".into())
     }
 }
 
