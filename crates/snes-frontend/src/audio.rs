@@ -58,7 +58,7 @@ impl Pipe {
 
     /// Queue interleaved stereo i16 at the source rate.
     pub fn push(&mut self, samples: &[i16]) {
-        for c in samples.chunks_exact(2) {
+        for c in samples.as_chunks::<2>().0 {
             self.queue.push_back([c[0], c[1]]);
         }
         let over = self.queue.len().saturating_sub(MAX_QUEUED);
@@ -124,7 +124,7 @@ impl AudioShared {
         tmp.resize(out.len() / 2, [0, 0]);
         self.pipe.lock().unwrap().render(&mut tmp);
         let g = f32::from_bits(self.gain.load(Ordering::Relaxed));
-        for (o, s) in out.chunks_exact_mut(2).zip(tmp.iter()) {
+        for (o, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(tmp.iter()) {
             o[0] = s[0] as f32 / 32768.0 * g;
             o[1] = s[1] as f32 / 32768.0 * g;
         }
@@ -238,7 +238,7 @@ fn build<T: SizedSample + FromSample<f32>>(
         move |data: &mut [T], _| {
             tmp.resize(data.len() / ch * 2, 0.0);
             shared.render(&mut tmp);
-            for (frame, s) in data.chunks_mut(ch).zip(tmp.chunks_exact(2)) {
+            for (frame, s) in data.chunks_mut(ch).zip(tmp.as_chunks::<2>().0) {
                 let (l, r) = (s[0], s[1]);
                 for (i, o) in frame.iter_mut().enumerate() {
                     let v = match (ch, i) {
