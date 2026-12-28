@@ -276,7 +276,7 @@ impl Dsp {
             return false;
         }
         let r = rate as usize;
-        (counter as u32 + RATE_OFFSET[r] as u32) % RATE_PERIOD[r] as u32 == 0
+        (counter as u32 + RATE_OFFSET[r] as u32).is_multiple_of(RATE_PERIOD[r] as u32)
     }
 
     fn step_env(&mut self, v: usize) {

@@ -42,7 +42,7 @@ pub fn export(spc: &Spc) -> Vec<u8> {
 
 /// A machine in the state of a `.spc` file (the boot ROM stays unmapped unless the file's control register maps it).
 pub fn import(data: &[u8]) -> Result<Spc, String> {
-    if data.len() < FILE_LEN || &data[..27] != &MAGIC[..27] {
+    if data.len() < FILE_LEN || data[..27] != MAGIC[..27] {
         return Err("not a .spc file".into());
     }
     let mut spc = Spc::new();
