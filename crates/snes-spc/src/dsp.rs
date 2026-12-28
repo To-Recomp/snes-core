@@ -705,8 +705,8 @@ mod tests {
         let s1 = 2 * (4 << 11);
         let g = gauss_interp(&[0, s1, 0, 0], 0);
         let env = 0x7F0;
-        let out = ((g * env) >> 11) as i32;
-        let l = clamp16(((out * 0x7F) >> 7) as i32);
+        let out = (g * env) >> 11;
+        let l = clamp16((out * 0x7F) >> 7);
         let expect = ((l * 0x7F) >> 7) as i16;
         assert_eq!(first, expect);
     }

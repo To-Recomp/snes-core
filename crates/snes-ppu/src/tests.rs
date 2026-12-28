@@ -386,9 +386,9 @@ fn mode7_identity_and_rotated() {
     }
     m7_map(&mut p, 0, 0, 1);
     let l = render_line(&mut p, 3); // texel row 3
-    for x in 0..8usize {
+    for (x, &px) in l.iter().enumerate().take(8) {
         let v = if x == 2 { 4 } else { x as u32 + 1 };
-        assert_eq!(l[x], rgb(v * 3, 0, 31 - v), "identity x={x}");
+        assert_eq!(px, rgb(v * 3, 0, 31 - v), "identity x={x}");
     }
     assert_eq!(l[8], 0); // tile 0 -> transparent -> backdrop (black)
 
@@ -398,9 +398,9 @@ fn mode7_identity_and_rotated() {
         p.write(reg, (v >> 8) as u8);
     }
     let l = render_line(&mut p, 2); // tx = 2 => column 2 holds row+1 and ty = x
-    for x in 0..8usize {
+    for (x, &px) in l.iter().enumerate().take(8) {
         let v = x as u32 + 1;
-        assert_eq!(l[x], rgb(v * 3, 0, 31 - v), "transpose x={x}");
+        assert_eq!(px, rgb(v * 3, 0, 31 - v), "transpose x={x}");
     }
     assert_eq!(l[8], 0);
     // 90-degree rotation via negative C: ty = -x wraps in the 1024 map
@@ -410,10 +410,10 @@ fn mode7_identity_and_rotated() {
     }
     m7_map(&mut p, 0, 127, 1);
     let l = render_line(&mut p, 2); // tx = 2, ty = -x: x=1..8 -> rows 1023..1016 -> map row 127 pixel rows 7..0
-    for x in 1..9usize {
+    for (x, &px) in l.iter().enumerate().take(9).skip(1) {
         let row = 8 - x; // ty & 7
         assert_eq!(
-            l[x],
+            px,
             rgb((row as u32 + 1) * 3, 0, 31 - (row as u32 + 1)),
             "rot x={x}"
         );

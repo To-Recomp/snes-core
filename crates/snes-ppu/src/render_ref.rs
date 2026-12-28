@@ -172,12 +172,12 @@ impl Ppu {
         for x in 0..256 {
             let mut m = 0u8;
             let mut s = 0u8;
-            for l in 0..5 {
+            for (l, w) in win.iter().enumerate().take(5) {
                 let b = 1u8 << l;
-                if self.tm & b != 0 && !(self.tmw & b != 0 && win[l][x]) {
+                if self.tm & b != 0 && !(self.tmw & b != 0 && w[x]) {
                     m |= b;
                 }
-                if self.ts & b != 0 && !(self.tsw & b != 0 && win[l][x]) {
+                if self.ts & b != 0 && !(self.tsw & b != 0 && w[x]) {
                     s |= b;
                 }
             }
@@ -209,7 +209,7 @@ impl Ppu {
         let fixed =
             (self.fixed[0] as u16) | (self.fixed[1] as u16) << 5 | (self.fixed[2] as u16) << 10;
         let mut cols = [[0u32; 3]; 512];
-        for c in 0..ncols {
+        for (c, slot) in cols.iter_mut().enumerate().take(ncols) {
             let x = if wide { c >> 1 } else { c };
             // In hi-res output the odd (right) column is the main screen, the even (left) column the subscreen.
             let (m_en, s_en) = if wide && c & 1 == 0 {
@@ -224,7 +224,7 @@ impl Ppu {
                 let sub = self.ref_pick(order, &lines, c, x, s_en, fixed, true);
                 self.ref_blend(main, sub, win[5][x], fixed)
             };
-            cols[c] = expand(col, bright);
+            *slot = expand(col, bright);
         }
         for x in 0..256 {
             let p = if wide {
@@ -237,6 +237,7 @@ impl Ppu {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ref_pick(
         &self,
         order: &[(u8, u8)],

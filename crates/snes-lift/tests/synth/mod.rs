@@ -68,7 +68,10 @@ impl Asm {
 
 /// Returns the ROM image and the seeds (address, e, m, x) a coverage harvest would have found: the targets of
 /// the indirect jump (not statically known).
-pub fn program() -> (Vec<u8>, Vec<(u32, bool, bool, bool)>) {
+/// A harvested seed: (address, e, m, x).
+type Seed = (u32, bool, bool, bool);
+
+pub fn program() -> (Vec<u8>, Vec<Seed>) {
     let mut a = Asm::default();
     // ---- reset (emulation mode) ----
     a.b(&[0x78]); // SEI

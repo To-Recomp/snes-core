@@ -38,7 +38,7 @@ fn parse_line(l: &str) -> Result<Vec<Seed>, String> {
             for x in flag(x)? {
                 out.push(Seed {
                     addr,
-                    ctx: (m as u8) * CTX_M | (x as u8) * CTX_X,
+                    ctx: ((m as u8) * CTX_M) | ((x as u8) * CTX_X),
                 });
             }
         }

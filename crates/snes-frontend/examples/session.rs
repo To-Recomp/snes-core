@@ -227,14 +227,14 @@ impl Sess {
                     let f = self.f;
                     let mut ev = Vec::new();
                     self.s.run_frame_stepped(|c, b| {
-                        for i in 0..len {
+                        for (i, p) in prev.iter_mut().enumerate().take(len) {
                             let v = b.wram[(base + i) & 0x1FFFF];
-                            if v != prev[i] {
+                            if v != *p {
                                 ev.push(format!(
                                     "f{f} {:05x}:{:02x}>{v:02x} after pc={:02x}:{:04x} a={:04x} x={:04x} y={:04x}\n",
-                                    base + i, prev[i], c.pbr, c.pc, c.a, c.x, c.y
+                                    base + i, *p, c.pbr, c.pc, c.a, c.x, c.y
                                 ));
-                                prev[i] = v;
+                                *p = v;
                             }
                         }
                     });
@@ -458,12 +458,12 @@ impl Sess {
                 let old = self.snaps.get(a[0]).ok_or("no such snapshot")?;
                 let mut o = String::new();
                 let mut n = 0;
-                for i in 0..0x20000 {
+                for (i, &ov) in old.iter().enumerate().take(0x20000) {
                     let v = self.s.peek_wram(i);
-                    if v != old[i] {
+                    if v != ov {
                         n += 1;
                         if n <= 400 {
-                            o += &format!("{i:05x}:{:02x}>{v:02x} ", old[i]);
+                            o += &format!("{i:05x}:{:02x}>{v:02x} ", ov);
                         }
                     }
                 }
@@ -531,7 +531,7 @@ impl Sess {
                         o[i * 4 + 2],
                         o[i * 4 + 3],
                     );
-                    if y < 224 || y > 240 {
+                    if !(224..=240).contains(&y) {
                         out += &format!(
                             "#{i} x={} y={y} tile={t:02x} attr={at:02x} {}\n",
                             if x >= 256 { x as i32 - 512 } else { x as i32 },
