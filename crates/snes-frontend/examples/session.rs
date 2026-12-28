@@ -13,8 +13,14 @@
 //! find HEX...            WRAM offsets of a byte string                              snap NAME / diff NAME   WRAM changes since a snapshot
 //! mark NAME / back NAME  in-memory checkpoint of the whole machine and its log
 //! break N ADDR          run up to N frames, stopping before the instruction at ADDR executes (mid-frame); poke, then `run` goes on
-//! call ADDR [a=H] [x=H] [y=H] [d=H] [p=H]   run the game's own subroutine at ADDR (JSL/RTL convention, stops at its RTL) between
+//! call ADDR [a=H] [x=H] [y=H] [d=H] [b=H] [p=H]   run the game's own subroutine at ADDR (JSL/RTL convention, stops at its RTL) between
 //!                        frames with the given registers, then restore the CPU: lets a cheat use the game's code (add a party member...)
+//! callrts ADDR [a=H] ...  same for a routine that ends with RTS (JSR convention; runs in the bank of ADDR)
+//! probe ADDR [a=H] ...   like `call` (probert: like `callrts`) but on a throwaway copy of the machine: the session's machine is not
+//! probert ADDR [a=H] ...  touched. For asking the game's parsers about data (a wrong entry point runs wild, I/O reads have side effects)
+//! pcs N [BANK]           run N frames stepping instruction by instruction, list the addresses of the instructions that executed
+//! scripttrace N [DISPATCH RESUME BASE]   run N frames, list every command the game's event-script interpreter ran: frame, script
+//!                        offset, opcode, argument bytes, offset after (Tales of Phantasia: $C4:0050, $C4:0060, $7E:BFA0 by default)
 //! savestate FILE / loadstate FILE   save state file (scratch; also read by `snes-run --load-state`)
 //! watch N ADDR [LEN]     run N frames stepping instruction by instruction, report the PCs after which WRAM bytes changed
 //! regwatch N             run N frames stepping instruction by instruction, report each new MOSAIC/SETINI/BG mode value (frame, PC after
@@ -328,32 +334,36 @@ impl Sess {
                 }
                 return Err(format!("{t:06x} not reached in {n} frames"));
             }
-            "call" => {
+            "call" | "callrts" | "probe" | "probert" => {
                 need(1)?;
                 let target = parse_hex(a[0])? as u32;
                 let mut set = Vec::new();
                 for kv in &a[1..] {
-                    let (k, v) = kv.split_once('=').ok_or("call: reg=HEX")?;
-                    if !matches!(k, "a" | "x" | "y" | "d" | "p") {
-                        return Err(format!("call: unknown register {k}"));
+                    let (k, v) = kv.split_once('=').ok_or("reg=HEX")?;
+                    if !matches!(k, "a" | "x" | "y" | "d" | "p" | "b") {
+                        return Err(format!("{cmd}: unknown register {k}"));
                     }
                     set.push((k.to_string(), parse_hex(v)? as u16));
                 }
-                let (n, end) = self.s.call_long(
-                    target,
-                    |c| {
-                        for (k, v) in &set {
-                            match k.as_str() {
-                                "a" => c.a = *v,
-                                "x" => c.x = *v,
-                                "y" => c.y = *v,
-                                "d" => c.d = *v,
-                                _ => c.p = *v as u8,
-                            }
+                let regs = |c: &mut snes::Cpu| {
+                    for (k, v) in &set {
+                        match k.as_str() {
+                            "a" => c.a = *v,
+                            "x" => c.x = *v,
+                            "y" => c.y = *v,
+                            "d" => c.d = *v,
+                            "b" => c.dbr = *v as u8,
+                            _ => c.p = *v as u8,
                         }
-                    },
-                    20_000_000,
-                )?;
+                    }
+                };
+                let max = 20_000_000;
+                let (n, end) = match cmd {
+                    "call" => self.s.call_long(target, regs, max),
+                    "callrts" => self.s.call_rts(target, regs, max),
+                    "probe" => self.s.probe_long(target, regs, max),
+                    _ => self.s.probe_rts(target, regs, max),
+                }?;
                 return Ok(format!(
                     "returned after {n} instructions, a={:04x} x={:04x} y={:04x} carry={}\n",
                     end.a,
@@ -361,6 +371,66 @@ impl Sess {
                     end.y,
                     end.p & 1
                 ));
+            }
+            "pcs" => {
+                // pcs FRAMES [BANK]: addresses of the instructions that executed (all, or those in one bank)
+                need(1)?;
+                let n = a[0].parse::<u64>().map_err(|_| "bad N")?;
+                let bank = a.get(1).map(|b| parse_hex(b)).transpose()?;
+                let mut log = snes::trace::PcLog::new(self.s.cpu_state());
+                for _ in 0..n {
+                    self.f += 1;
+                    self.s.set_pad(0, self.keys);
+                    self.s.run_frame_stepped(|c, _| log.step(c));
+                    self.buf.clear();
+                    self.s.take_audio(&mut self.buf);
+                }
+                let all: Vec<String> = log
+                    .seen
+                    .iter()
+                    .filter(|&&p| bank.is_none_or(|b| (p >> 16) as usize == b))
+                    .map(|p| format!("{:02x}:{:04x}", p >> 16, p & 0xFFFF))
+                    .collect();
+                return Ok(format!(
+                    "{} instruction addresses\n{}\n",
+                    all.len(),
+                    all.join(" ")
+                ));
+            }
+            "scripttrace" => {
+                // scripttrace FRAMES [DISPATCH RESUME BASE]: the commands the event-script interpreter ran (Tales of Phantasia
+                // by default: dispatch $C4:0050, handlers return to $C4:0060, script buffer at $7E:BFA0)
+                need(1)?;
+                let n = a[0].parse::<u64>().map_err(|_| "bad N")?;
+                let (d, r, b) = if a.len() >= 4 {
+                    (parse_hex(a[1])?, parse_hex(a[2])?, addr(a[3])?)
+                } else {
+                    (0xC4_0050, 0xC4_0060, 0xBFA0)
+                };
+                let mut tr = snes::trace::ScriptTracer::new(d as u32, r as u32, b);
+                for _ in 0..n {
+                    self.f += 1;
+                    self.s.set_pad(0, self.keys);
+                    let f = self.f;
+                    self.s.run_frame_stepped(|c, bus| tr.step(f, c, &bus.wram));
+                    self.buf.clear();
+                    self.s.take_audio(&mut self.buf);
+                }
+                tr.finish();
+                let mut o = String::new();
+                for e in &tr.events {
+                    let args: Vec<String> = e.args.iter().map(|x| format!("{x:02x}")).collect();
+                    o += &format!(
+                        "f{} @{:04x} op {:02x} [{}]{}\n",
+                        e.frame,
+                        e.offset,
+                        e.op,
+                        args.join(" "),
+                        e.end
+                            .map_or(" (not returned)".to_string(), |y| format!(" -> {y:04x}"))
+                    );
+                }
+                return Ok(o);
             }
             "savestate" => {
                 need(1)?;

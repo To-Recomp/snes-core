@@ -157,6 +157,37 @@ fn call_long_runs_a_routine_and_restores_the_cpu() {
 }
 
 #[test]
+fn call_rts_runs_a_jsr_routine_and_restores_the_cpu() {
+    let mut r = rom();
+    // $00:8200: STA $7E:0020 ; INX ; RTS
+    r[0x200..0x207].copy_from_slice(&[0xE2, 0x20, 0x8F, 0x20, 0x00, 0x7E, 0x60]);
+    let mut s = Snes::new(r, None).unwrap();
+    s.run_frame();
+    let before = s.cpu_state().clone();
+    let (n, end) = s
+        .call_rts(0x00_8200, |c| c.a = 0x5A, 1000)
+        .expect("returns");
+    assert_eq!(n, 3, "SEP, STA long, RTS");
+    assert_eq!(s.peek_wram(0x20), 0x5A);
+    assert_eq!(end.a & 0xFF, 0x5A);
+    assert_eq!(s.cpu_state(), &before);
+    s.run_frame();
+    assert_eq!(s.peek_wram(0x10), 2, "the game goes on, one more NMI");
+}
+
+#[test]
+fn stepped_frame_feeds_pc_log() {
+    let mut s = Snes::new(rom(), None).unwrap();
+    s.run_frame();
+    let mut log = snes::trace::PcLog::new(s.cpu_state());
+    s.run_frame_stepped(|c, _| log.step(c));
+    // the main loop (BRA *) and the NMI handler (INC $10 ... RTI) ran, nothing else
+    assert!(log.seen.contains(&0x00_8100), "NMI entry");
+    assert!(log.seen.iter().all(|a| (a >> 16) == 0));
+    assert!(log.seen.len() < 20);
+}
+
+#[test]
 fn call_long_gives_up_on_a_routine_that_never_returns() {
     let mut r = rom();
     r[0x200..0x202].copy_from_slice(&[0x80, 0xFE]); // BRA *
@@ -214,4 +245,71 @@ fn wram_read_log_can_be_cleared_per_instruction_in_the_stepped_hook() {
     });
     // the NMI handler's `INC $10` is the only reader of $7E:0010 (a read-modify-write)
     assert_eq!(readers, vec![(0, 0x8100)]);
+}
+
+/// A routine at $00:8200 that touches everything a careless debugger would: it reads I/O registers that change state when
+/// read ($4210, $4016, $2139), writes WRAM, the WRAM port, PPU and DMA registers, then ends with RTS.
+fn noisy_routine(r: &mut [u8]) {
+    let code: &[u8] = &[
+        0xE2, 0x20, // SEP #$20
+        0xAD, 0x10, 0x42, // LDA $4210 (RDNMI: clears the NMI flag)
+        0xAD, 0x16, 0x40, // LDA $4016 (shifts the joypad register)
+        0xAD, 0x39, 0x21, // LDA $2139 (VMDATAL read: advances the VRAM prefetch)
+        0xA9, 0xA5, // LDA #$A5
+        0x8F, 0x20, 0x00, 0x7E, // STA $7E:0020
+        0x8D, 0x80, 0x21, // STA $2180 (WRAM port: moves the port address)
+        0x8D, 0x00, 0x43, // STA $4300 (DMA channel 0 setup)
+        0x8D, 0x00, 0x21, // STA $2100 (INIDISP)
+        0x60, // RTS
+    ];
+    r[0x200..0x200 + code.len()].copy_from_slice(code);
+}
+
+#[test]
+fn probe_runs_the_routine_on_a_copy_and_leaves_the_machine_alone() {
+    let mut r = rom();
+    noisy_routine(&mut r);
+    let mut s = Snes::new(r, None).unwrap();
+    // inside the NMI handler: the NMI flag ($4210 bit 7) is set and nobody has read it yet
+    s.run_frame();
+    assert!(s.run_frame_until(|c| c.pbr == 0 && c.pc == 0x8102));
+    let before = s.save_state();
+    let (n, end) = s.probe_rts(0x00_8200, |_| {}, 1000).expect("returns");
+    assert_eq!(n, 10);
+    assert_eq!(end.a & 0xFF, 0xA5, "the routine really ran");
+    assert_eq!(
+        s.save_state(),
+        before,
+        "RAM, I/O, DMA, timing and CPU are exactly as they were"
+    );
+    assert_eq!(s.peek_wram(0x20), 0);
+
+    // control: the same routine as a cheat (`call_rts`) does change the machine, so the test can tell the two apart
+    s.call_rts(0x00_8200, |_| {}, 1000).unwrap();
+    assert_ne!(s.save_state(), before);
+    assert_eq!(s.peek_wram(0x20), 0xA5);
+}
+
+#[test]
+fn peek_reads_no_register_and_changes_nothing() {
+    let mut s = Snes::new(rom(), None).unwrap();
+    s.run_frame();
+    assert!(s.run_frame_until(|c| c.pbr == 0 && c.pc == 0x8102));
+    let before = s.save_state();
+    for addr in [
+        0x4210, 0x4211, 0x4212, 0x4016, 0x4017, 0x2137, 0x2139, 0x213A, 0x2180, 0x4218,
+    ] {
+        assert_eq!(
+            s.peek(addr),
+            0,
+            "I/O at {addr:04x} reads as 0 for a debugger"
+        );
+        assert_eq!(s.peek(0x80_0000 | addr), 0);
+    }
+    assert_eq!(s.peek(0x00_8100), 0xE6, "ROM is visible (INC $10)");
+    assert_eq!(s.peek(0x7E_0010), 2, "so is work RAM");
+    assert_eq!(s.save_state(), before);
+    // the NMI flag is still set for the game: the handler's own read of $4210 would see it
+    let mut probe = s.fork();
+    assert_eq!(snes_cpu::Bus::read(&mut probe.bus, 0x4210) & 0x80, 0x80);
 }
