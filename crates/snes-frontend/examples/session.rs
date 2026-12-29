@@ -36,7 +36,7 @@
 //! release               give up the lock now
 //! quit
 use snes::key;
-use snes_frontend::headless::{wav_bytes, write_png};
+use snes_frontend::headless::{wav_bytes, write_png, write_png_sized};
 use snes_frontend::Script;
 use std::collections::HashMap;
 use std::fs::File;
@@ -547,6 +547,31 @@ impl Sess {
                     .iter()
                     .map(|(k, f)| format!("{f}: {k}\n"))
                     .collect())
+            }
+            "plane" => {
+                // plane BG FILE: the whole tile map of BG 1-4, the 256x224 window of its scroll outlined in red (twice if wrapped)
+                need(2)?;
+                let bg: usize = a[0]
+                    .parse::<usize>()
+                    .map_err(|e| e.to_string())?
+                    .clamp(1, 4)
+                    - 1;
+                let (w, h, mut px) = self.s.bus.ppu.debug_plane(bg);
+                let (hx, vy) = self.s.bus.ppu.debug_scroll(bg);
+                let (hx, vy) = (hx as usize % w, vy as usize % h);
+                let rows = self.s.visible_lines();
+                for dx in 0..256 {
+                    for dy in [0, rows - 1] {
+                        px[((vy + dy) % h) * w + (hx + dx) % w] = 0xFF0000;
+                    }
+                }
+                for dy in 0..rows {
+                    for dx in [0, 255] {
+                        px[((vy + dy) % h) * w + (hx + dx) % w] = 0xFF0000;
+                    }
+                }
+                write_png_sized(&PathBuf::from(a[1]), &px, w, h)?;
+                return Ok(format!("BG{} plane {w}x{h}, scroll {hx},{vy}\n", bg + 1));
             }
             "ppu" => return Ok(self.s.bus.ppu.debug_regs() + "\n"),
             "hash" => {

@@ -1172,3 +1172,95 @@ fn sprite_size_pairs_follow_obsel() {
         }
     }
 }
+
+fn render_hq(p: &mut Ppu, y: u16, scale: usize, wide: bool) -> (Vec<u32>, HqOut) {
+    let mut fb = vec![0u32; WIDTH * HEIGHT];
+    let mut hq = HqOut::new(scale, wide);
+    p.render_scanline_hq(y, &mut fb, &mut hq);
+    (
+        fb[(y as usize - 1) * WIDTH..y as usize * WIDTH].to_vec(),
+        hq,
+    )
+}
+
+fn hq_row(hq: &HqOut, y: u16, sub: usize) -> &[u32] {
+    let w = hq.width();
+    let r = (y as usize - 1) * hq.scale + sub;
+    &hq.pixels(y as usize)[r * w..(r + 1) * w]
+}
+
+/// A Mode 7 plane that is a checker of eight distinct texels per tile, turned and scaled by a matrix.
+fn m7_scene() -> Ppu {
+    let mut p = new();
+    setup_m7(&mut p);
+    for row in 0..8 {
+        for col in 0..8 {
+            m7_pixel(&mut p, 1, row, col, ((row ^ col) & 7) as u8 + 1);
+        }
+    }
+    for ty in 0..128 {
+        for tx in 0..128 {
+            m7_map(&mut p, tx, ty, 1);
+        }
+    }
+    // A rotation by about 20 degrees and a 1.25x zoom out.
+    for (reg, v) in [
+        (0x1B, 0x00F0u16),
+        (0x1C, 0xFF60),
+        (0x1D, 0x00A0),
+        (0x1E, 0x00F0),
+    ] {
+        p.write(reg, v as u8);
+        p.write(reg, (v >> 8) as u8);
+    }
+    p
+}
+
+#[test]
+fn hq_picture_at_scale_one_is_the_console_picture() {
+    let mut p = m7_scene();
+    let (native, hq) = render_hq(&mut p, 100, 1, false);
+    assert_eq!(hq_row(&hq, 100, 0), &native[..]);
+}
+
+#[test]
+fn hq_wide_keeps_the_console_columns_in_the_middle_and_sees_the_plane_beyond() {
+    let mut p = m7_scene();
+    let (native, hq) = render_hq(&mut p, 100, 1, true);
+    let row = hq_row(&hq, 100, 0);
+    assert_eq!(row.len(), 256 + 2 * WIDE_EXTRA);
+    assert_eq!(&row[WIDE_EXTRA..WIDE_EXTRA + 256], &native[..]);
+    // The checker continues past the edge: the extra columns are not the backdrop.
+    assert!(row[..WIDE_EXTRA].iter().all(|&c| c != 0));
+    assert!(row[WIDE_EXTRA + 256..].iter().all(|&c| c != 0));
+}
+
+#[test]
+fn hq_samples_mode7_finer_than_the_console_and_keeps_every_other_scene_as_it_is() {
+    let mut p = m7_scene();
+    let (native, hq) = render_hq(&mut p, 100, 3, false);
+    // The first sub-pixel of the first sub-row is the console's own sample.
+    for x in 0..256 {
+        assert_eq!(hq_row(&hq, 100, 0)[x * 3], native[x], "x={x}");
+    }
+    // The other sub-samples see different texels somewhere (a rotated plane has no pixel-sized texels).
+    assert!((0..256).any(|x| hq_row(&hq, 100, 1)[x * 3 + 1] != native[x]));
+    // Mode 1 scene: the console's pixels repeated, black bars when wide.
+    let mut q = new();
+    q.write(0x05, 0);
+    q.write(0x2C, 1);
+    set_cg(&mut q, 1, c15(31, 0, 0));
+    put_tile2(&mut q, 0, 1, solid(1));
+    set_vram(&mut q, 0, 1);
+    let (native, hq) = render_hq(&mut q, 1, 2, true);
+    let (w, m) = (hq.width(), WIDE_EXTRA * 2);
+    for sub in 0..2 {
+        let row = hq_row(&hq, 1, sub);
+        assert_eq!(row.len(), w);
+        assert!(row[..m].iter().all(|&c| c == 0) && row[w - m..].iter().all(|&c| c == 0));
+        for x in 0..256 {
+            assert_eq!(row[m + 2 * x], native[x]);
+            assert_eq!(row[m + 2 * x + 1], native[x]);
+        }
+    }
+}

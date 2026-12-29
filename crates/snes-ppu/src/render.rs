@@ -93,6 +93,11 @@ const BPP: [[u8; 4]; 7] = [
     [4, 0, 0, 0],
 ];
 
+/// Bits per pixel of BG `bg` in BG mode `mode` (0 = the layer does not exist; modes 0-6).
+pub(crate) fn bpp(mode: usize, bg: usize) -> usize {
+    BPP.get(mode).map_or(0, |m| m[bg] as usize)
+}
+
 /// OBJ (small w, small h, large w, large h) per OBSEL size field.
 const OBJ_SIZES: [(u8, u8, u8, u8); 8] = [
     (8, 8, 16, 16),
@@ -167,8 +172,46 @@ const CH_LUT: [[u8; 32]; 16] = {
     t
 };
 
+/// Columns the wide picture adds on each side of the 256 of the console (398 in all: 16:9 at 224 lines).
+pub const WIDE_EXTRA: usize = 71;
+
+/// An optional second picture, drawn together with the console's own: `scale` times its size in both directions, and
+/// with `wide` 2 x [`WIDE_EXTRA`] more columns (before scaling). Only what the console draws as Mode 7 is rendered
+/// again at the finer grid (the plane is sampled `scale` times per pixel, and beyond the screen's edges when wide);
+/// every other scene is the console's picture repeated `scale` times, centred between black bars when wide, because
+/// tile layers and sprites hold no data beyond 256 columns and none finer than a pixel.
+#[derive(Clone)]
+pub struct HqOut {
+    pub scale: usize,
+    pub wide: bool,
+    buf: Vec<u32>,
+}
+
+impl HqOut {
+    pub fn new(scale: usize, wide: bool) -> HqOut {
+        let scale = scale.clamp(1, 4);
+        let mut o = HqOut {
+            scale,
+            wide,
+            buf: Vec::new(),
+        };
+        o.buf = vec![0; o.width() * HEIGHT * scale];
+        o
+    }
+
+    /// Columns of a picture row.
+    pub fn width(&self) -> usize {
+        (WIDTH + if self.wide { 2 * WIDE_EXTRA } else { 0 }) * self.scale
+    }
+
+    /// The first `lines` console lines of the picture: `width()` x `lines * scale` pixels, XRGB8888.
+    pub fn pixels(&self, lines: usize) -> &[u32] {
+        &self.buf[..self.width() * lines * self.scale]
+    }
+}
+
 impl Ppu {
-    pub(crate) fn render(&mut self, y: u16, fb: &mut [u32]) {
+    pub(crate) fn render(&mut self, y: u16, fb: &mut [u32], mut hq: Option<&mut HqOut>) {
         if y == 0 || y as usize > HEIGHT {
             return;
         }
@@ -176,6 +219,9 @@ impl Ppu {
         let out = &mut fb[row * WIDTH..row * WIDTH + WIDTH];
         if self.inidisp & 0x80 != 0 {
             out.fill(0);
+            if let Some(h) = hq {
+                h.replicate(row, out);
+            }
             return;
         }
         let mode = self.bgmode & 7;
@@ -316,6 +362,13 @@ impl Ppu {
                 lut[((col >> 10) & 31) as usize] as u32,
             ]
         };
+        let mut hq_done = false;
+        if let Some(h) = hq.as_deref_mut() {
+            if mode == 7 && !wide {
+                self.render_hq_mode7(y, h, &lines, &win, need, &chan);
+                hq_done = true;
+            }
+        }
         if wide {
             for x in 0..256 {
                 let (a, b) = (chan(color_at(2 * x)), chan(color_at(2 * x + 1)));
@@ -353,6 +406,219 @@ impl Ppu {
                 };
                 let p = chan(col);
                 out[x] = (p[0] << 16) | (p[1] << 8) | p[2];
+            }
+        }
+        if let (Some(h), false) = (hq, hq_done) {
+            h.replicate(row, out);
+        }
+    }
+
+    /// The Mode 7 line `y` at `h.scale` times the resolution and, when wide, with the plane seen beyond both screen edges.
+    /// Layers other than the two Mode 7 planes (sprites) and the window, enable and colour-math state are the console's
+    /// own, taken at the screen column the hi-res column lies in (the edge column beyond the screen).
+    fn render_hq_mode7(
+        &self,
+        y: u16,
+        h: &mut HqOut,
+        lines: &[Line; 5],
+        win: &[[bool; 256]; 6],
+        need: u8,
+        chan: &dyn Fn(u16) -> [u32; 3],
+    ) {
+        let n = h.scale as i32;
+        let e = if h.wide { WIDE_EXTRA as i32 } else { 0 };
+        let w_hi = h.width();
+        let ext = self.setini & 0x40 != 0;
+        let want = [need & 1 != 0, ext && need & 2 != 0];
+        let (a, b, c, d) = (
+            self.m7a as i16 as i32,
+            self.m7b as i16 as i32,
+            self.m7c as i16 as i32,
+            self.m7d as i16 as i32,
+        );
+        let (cx, cy) = (sign13(self.m7x), sign13(self.m7y));
+        let clip = |v: i32| {
+            if v & 0x2000 != 0 {
+                v | !0x3FF
+            } else {
+                v & 0x3FF
+            }
+        };
+        let hx = clip(sign13(self.m7hofs) - cx);
+        let vy = clip(sign13(self.m7vofs) - cy);
+        let hflip = self.m7sel & 1 != 0;
+        let vflip = self.m7sel & 2 != 0;
+        let outside = self.m7sel >> 6;
+        let direct = self.cgwsel & 1 != 0;
+        let mos_of = |bg: usize| {
+            if self.mosaic & (1 << bg) != 0 {
+                (self.mosaic >> 4) as i32 + 1
+            } else {
+                1
+            }
+        };
+        let order: &[(u8, u8)] = if self.setini & 0x40 != 0 {
+            ORD_M7X
+        } else {
+            ORD_M7
+        };
+        // Enabled layers per screen column, windows applied (no `live` filter: the extra columns may show what the screen does not).
+        let mut main_en = [0u8; 256];
+        let mut sub_en = [0u8; 256];
+        for x in 0..256 {
+            for l in 0..5 {
+                let bit = 1u8 << l;
+                if self.tm & bit != 0 && !(self.tmw & bit != 0 && win[l][x]) {
+                    main_en[x] |= bit;
+                }
+                if self.ts & bit != 0 && !(self.tsw & bit != 0 && win[l][x]) {
+                    sub_en[x] |= bit;
+                }
+            }
+        }
+        let fixed =
+            (self.fixed[0] as u16) | (self.fixed[1] as u16) << 5 | (self.fixed[2] as u16) << 10;
+        let math = self.cgadsub & 0x3F != 0;
+        let math_layers = self.cgadsub & 0x3F;
+        let use_sub = self.cgwsel & 2 != 0;
+        let row0 = (y as usize - 1) * h.scale;
+        let mut memo_key = [u64::MAX; 256];
+        let mut memo_val = [0u32; 256];
+        let shift = n.trailing_zeros();
+        let fdiv = |v: i32| if n == 3 { v.div_euclid(3) } else { v >> shift };
+        let (hx_t, vy_t) = ((a * hx) & !63, (b * vy) & !63);
+        let (hx_c, vy_d) = ((c * hx) & !63, (d * vy) & !63);
+        let mos = [mos_of(0), mos_of(1)];
+        for s in 0..n {
+            let mut rows = [(0i32, 0i32, 0i32); 2];
+            for (bg, r) in rows.iter_mut().enumerate() {
+                let yi = y as i32;
+                let ym = yi - (yi - 1) % mos[bg];
+                let sy = if vflip { 255 - ym } else { ym };
+                let so = if mos[bg] > 1 { 0 } else { s };
+                *r = (
+                    vy_t + b * sy + (cx << 8),
+                    vy_d + d * sy + (cy << 8),
+                    if vflip { -so } else { so },
+                );
+            }
+            let dst = &mut h.buf[(row0 + s as usize) * w_hi..(row0 + s as usize + 1) * w_hi];
+            let mut col = 0usize;
+            for x in -e..256 + e {
+                let xn = x.clamp(0, 255) as usize;
+                let inside = (0..256).contains(&x);
+                let mut sxs = [0i32; 2];
+                for bg in 0..2 {
+                    let xm = x - x.rem_euclid(mos[bg]);
+                    sxs[bg] = if hflip { 255 - xm } else { xm };
+                }
+                for k in 0..n {
+                    let mut tex = [0u8; 2];
+                    for bg in 0..2usize {
+                        if !want[bg] {
+                            continue;
+                        }
+                        let (bx, dy0, sdy) = rows[bg];
+                        let sub = if mos[bg] > 1 { 0 } else { k };
+                        let sdx = if hflip { -sub } else { sub };
+                        let sx = sxs[bg];
+                        let xp = hx_t + bx + a * sx + fdiv(b * sdy + a * sdx);
+                        let yp = hx_c + dy0 + c * sx + fdiv(d * sdy + c * sdx);
+                        let (mut tx, mut ty) = (xp >> 8, yp >> 8);
+                        let out_of_range = (tx | ty) & !0x3FF != 0;
+                        tex[bg] = if out_of_range && outside == 2 {
+                            0
+                        } else {
+                            let tile = if out_of_range && outside == 3 {
+                                0
+                            } else {
+                                tx &= 0x3FF;
+                                ty &= 0x3FF;
+                                self.vram[((ty >> 3) * 128 + (tx >> 3)) as usize & 0x7FFF] as usize
+                                    & 0xFF
+                            };
+                            (self.vram
+                                [(tile * 64 + (ty as usize & 7) * 8 + (tx as usize & 7)) & 0x7FFF]
+                                >> 8) as u8
+                        };
+                    }
+                    // Only the two Mode 7 texels vary inside a screen column: the same pair gives the same pixel again.
+                    let key = tex[0] as u64 | (tex[1] as u64) << 8 | (inside as u64) << 16;
+                    if memo_key[xn] == key {
+                        dst[col] = memo_val[xn];
+                        col += 1;
+                        continue;
+                    }
+                    let l0 = if tex[0] == 0 {
+                        (0u8, 0u16)
+                    } else {
+                        (
+                            1,
+                            if direct {
+                                direct_color(tex[0], 0)
+                            } else {
+                                self.cgram[tex[0] as usize]
+                            },
+                        )
+                    };
+                    let t1 = tex[1] & 0x7F;
+                    let l1 = if t1 == 0 {
+                        (0u8, 0u16)
+                    } else {
+                        (1 + (tex[1] >> 7), self.cgram[t1 as usize])
+                    };
+                    let pick = |en: u8, sub: bool| -> Pick {
+                        for &(l, p) in order {
+                            if en & (1 << l) == 0 {
+                                continue;
+                            }
+                            let (pri, color) = match l {
+                                0 => l0,
+                                1 => l1,
+                                4 if inside => (lines[4].pri[xn], lines[4].color[xn]),
+                                _ => continue,
+                            };
+                            if pri & 0x7F == p + 1 {
+                                return Pick {
+                                    layer: l,
+                                    color,
+                                    math: l != 4 || pri & 0x80 != 0,
+                                };
+                            }
+                        }
+                        Pick {
+                            layer: 5,
+                            color: if sub { fixed } else { self.cgram[0] },
+                            math: true,
+                        }
+                    };
+                    let in_cwin = win[5][xn];
+                    let main = pick(main_en[xn], false);
+                    let colr = if !math
+                        || self.math_prevented(in_cwin)
+                        || !main.math
+                        || math_layers & (1 << main.layer) == 0
+                    {
+                        self.blend_none(main, in_cwin)
+                    } else {
+                        let sub = if use_sub {
+                            pick(sub_en[xn], true)
+                        } else {
+                            Pick {
+                                layer: 5,
+                                color: fixed,
+                                math: true,
+                            }
+                        };
+                        self.blend(main, sub, in_cwin, fixed)
+                    };
+                    let p = chan(colr);
+                    let v = (p[0] << 16) | (p[1] << 8) | p[2];
+                    memo_key[xn] = key;
+                    memo_val[xn] = v;
+                    dst[col] = v;
+                    col += 1;
+                }
             }
         }
     }
@@ -899,6 +1165,26 @@ impl Ppu {
             }
         }
         (line, range_over, time_over)
+    }
+}
+
+impl HqOut {
+    /// The console's own row `row` (`WIDTH` pixels) repeated `scale` times in both directions, black beyond it when wide.
+    fn replicate(&mut self, row: usize, src: &[u32]) {
+        let (n, w) = (self.scale, self.width());
+        let margin = if self.wide { WIDE_EXTRA * n } else { 0 };
+        let first = row * n * w;
+        {
+            let dst = &mut self.buf[first..first + w];
+            dst[..margin].fill(0);
+            dst[w - margin..].fill(0);
+            for (x, &p) in src.iter().enumerate() {
+                dst[margin + x * n..margin + (x + 1) * n].fill(p);
+            }
+        }
+        for k in 1..n {
+            self.buf.copy_within(first..first + w, first + k * w);
+        }
     }
 }
 
