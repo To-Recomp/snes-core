@@ -3,8 +3,9 @@
 use crate::audio::AudioOut;
 use crate::headless::wav_bytes;
 use crate::input::{Poke, Script};
-use crate::player::{Player, Window};
+use crate::player::{cap, Player, Poll, Window, STATE_LOAD, STATE_SAVE};
 use crate::save::write_save;
+use crate::states;
 use crate::FB_W;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -82,6 +83,11 @@ mod plain {
 
 struct App {
     snes: snes::Snes,
+    /// The player's speed setting (1, 2 or 4) and whether the overlay holds the game still.
+    speed_setting: f64,
+    paused: bool,
+    /// The picture's quality as the settings say: internal resolution 1..=4, wide aspect.
+    quality: (usize, bool),
     opts: WindowOpts,
     audio: Option<AudioOut>,
     #[cfg_attr(not(feature = "plain-window"), allow(dead_code))]
@@ -129,7 +135,8 @@ impl App {
         self.last_elapsed = elapsed;
         self.abuf.clear();
         self.snes.take_audio(&mut self.abuf);
-        if let (Some(a), true) = (&self.audio, self.cur_speed == 1.0) {
+        // The sound follows the speed up to 2x (higher pitch); faster than that it is muted (decimating 4x or more is noise).
+        if let (Some(a), true) = (&self.audio, self.cur_speed > 0.0 && self.cur_speed <= 2.0) {
             a.push(&self.abuf);
         }
         if self.opts.wav.is_some() {
@@ -170,11 +177,21 @@ impl App {
 
     /// One wake-up of the pacing loop: runs the frame that is due, if any.
     fn tick(&mut self, now: Instant) -> Tick {
-        let speed = if self.fast_key { 4.0 } else { self.opts.speed };
+        let speed = if self.fast_key {
+            4.0
+        } else if self.opts.speed == 1.0 {
+            self.speed_setting
+        } else {
+            self.opts.speed
+        };
+        if self.paused {
+            return Tick::Idle;
+        }
         if speed != self.cur_speed {
             self.cur_speed = speed;
             if let Some(a) = &self.audio {
                 a.clear();
+                a.set_speed(speed.clamp(1.0, 2.0));
             }
             self.next_frame = now;
         }
@@ -208,6 +225,7 @@ impl App {
     fn run_player(&mut self, mut player: Player) {
         self.next_frame = Instant::now();
         self.last_frame = self.next_frame;
+        let mut last_present = Instant::now();
         let mut audio_generation = player.poll().audio_generation;
         loop {
             let st = player.poll();
@@ -216,6 +234,10 @@ impl App {
             }
             self.keys = map_actions(st.actions);
             self.fast_key = st.fast != 0;
+            self.speed_setting = st.speed.max(1) as f64;
+            self.set_paused(st.paused != 0);
+            self.quality = (st.resolution.clamp(1, 4) as usize, st.wide != 0);
+            self.snes.set_quality(self.quality.0, self.quality.1);
             if st.audio_generation != audio_generation && !self.opts.no_audio {
                 audio_generation = st.audio_generation;
                 self.audio = player.open_audio();
@@ -223,18 +245,87 @@ impl App {
             if let Some(a) = &self.audio {
                 a.set_volume(st.volume);
             }
+            if st.state_op != 0 {
+                self.state_action(&mut player, &st);
+            }
             let now = Instant::now();
-            match self.tick(now) {
+            let due = match self.tick(now) {
                 Tick::Exit => break,
-                Tick::Ran => {
-                    let rows = self.snes.visible_lines();
-                    player.present(&self.snes.fb()[..FB_W * rows], FB_W, rows);
-                }
-                Tick::Idle => {
-                    std::thread::sleep((self.next_frame - now).min(Duration::from_millis(2)))
-                }
+                Tick::Ran => true,
+                Tick::Idle => false,
+            };
+            // A paused game is still shown (the overlay moves); a fast one is shown at most 120 times a second.
+            let every = if self.cur_speed > 1.0 {
+                Duration::from_millis(8)
+            } else {
+                Duration::ZERO
+            };
+            if (due && now - last_present >= every)
+                || (self.paused && now - last_present >= Duration::from_millis(15))
+            {
+                last_present = now;
+                self.show(&mut player);
+            } else if !due {
+                let wait = if self.paused {
+                    Duration::from_millis(2)
+                } else {
+                    self.next_frame.saturating_duration_since(now)
+                };
+                std::thread::sleep(wait.min(Duration::from_millis(2)));
             }
         }
+    }
+
+    /// The overlay holds the game still: no frame, and the sound queue is dropped so that nothing piles up or loops.
+    fn set_paused(&mut self, paused: bool) {
+        if paused && !self.paused {
+            if let Some(a) = &self.audio {
+                a.clear();
+            }
+        }
+        if !paused && self.paused {
+            self.next_frame = Instant::now();
+        }
+        self.paused = paused;
+    }
+
+    fn show(&mut self, player: &mut Player) {
+        let rows = self.snes.visible_lines();
+        let wide = if self.quality.1 {
+            FB_W + 2 * snes::WIDE_EXTRA
+        } else {
+            FB_W
+        };
+        match self.snes.hq_fb() {
+            Some((px, w, h)) => player.present(px, w, h, (wide, rows)),
+            None => player.present(&self.snes.fb()[..FB_W * rows], FB_W, rows, (FB_W, rows)),
+        }
+    }
+
+    /// Save or load a state slot (the overlay's rows, or the state controls) and tell the player how it went.
+    fn state_action(&mut self, player: &mut Player, st: &Poll) {
+        let (save, slot) = (st.state_op == STATE_SAVE, st.state_slot.clamp(1, 4));
+        debug_assert!(save || st.state_op == STATE_LOAD);
+        let outcome = if save {
+            states::write(slot, &self.snes.save_state())
+        } else {
+            states::read(slot).and_then(|bytes| {
+                self.snes
+                    .load_state(&bytes)
+                    .map_err(|e| states::classify(&e))
+            })
+        };
+        if outcome.is_ok() && !save {
+            // The machine jumped: the battery RAM it holds reaches the save file when the game next saves, not now, and what the
+            // sound queue holds belongs to the old timeline.
+            self.snes.clear_sram_dirty();
+            if let Some(a) = &self.audio {
+                a.clear();
+            }
+            self.next_frame = Instant::now();
+        }
+        let msg = states::message(save, slot, &outcome, st.ui_french != 0);
+        player.notify(&msg, outcome.is_err());
     }
 }
 
@@ -281,6 +372,15 @@ pub fn run_windowed(snes: snes::Snes, opts: WindowOpts) -> Result<(), String> {
         height: snes.visible_lines(),
         scale: opts.scale.unwrap_or(0),
         fullscreen: opts.fullscreen.then_some(true),
+        caps: cap::SPEED
+            | cap::PAUSE
+            | cap::RESOLUTION
+            | cap::WIDESCREEN
+            | if states::dir().is_some() {
+                cap::STATES
+            } else {
+                0
+            },
     }) {
         Ok(p) => p,
         Err(e) => {
@@ -299,6 +399,9 @@ pub fn run_windowed(snes: snes::Snes, opts: WindowOpts) -> Result<(), String> {
     };
     let mut app = App {
         snes,
+        speed_setting: 1.0,
+        paused: false,
+        quality: (1, false),
         opts,
         audio,
         plain: plain::Plain::new(player.is_none()),

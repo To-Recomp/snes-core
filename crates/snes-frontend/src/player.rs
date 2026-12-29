@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Version of the library's C interface (`TOREC_PLAYER_ABI` in torec_player.h).
-const ABI: u32 = 2;
+const ABI: u32 = 3;
 
 /// Buttons by position, the bits of [`Poll::actions`] (torec_player.h).
 pub mod action {
@@ -26,6 +26,20 @@ pub mod action {
     pub const SELECT: u32 = 1 << 13;
 }
 
+/// What the player can honour (`TOREC_CAP_*`): the overlay hides the rows of the others.
+pub mod cap {
+    pub const SPEED: u32 = 1 << 0;
+    pub const PAUSE: u32 = 1 << 1;
+    pub const STATES: u32 = 1 << 2;
+    pub const RESOLUTION: u32 = 1 << 3;
+    pub const WIDESCREEN: u32 = 1 << 4;
+    pub const LANGUAGE: u32 = 1 << 5;
+}
+
+/// `TorecPoll::state_op`.
+pub const STATE_SAVE: i32 = 1;
+pub const STATE_LOAD: i32 = 2;
+
 #[repr(C)]
 struct Config {
     abi: u32,
@@ -36,6 +50,7 @@ struct Config {
     data_dir: *const c_char,
     scale: i32,
     fullscreen: i32,
+    caps: u32,
 }
 
 /// What the window and the devices say right now.
@@ -52,6 +67,34 @@ pub struct Poll {
     pub volume: f32,
     /// Changes when the player picked another sound output (`audio/device`): [`Player::open_audio`] again.
     pub audio_generation: u32,
+    /// The overlay is open with `emulation/pause_in_menu` on: no frame, no sound.
+    pub paused: i32,
+    /// `emulation/speed`: 1, 2 or 4.
+    pub speed: i32,
+    /// `video/resolution`, 1..=4.
+    pub resolution: i32,
+    /// `video/aspect` is `wide`.
+    pub wide: i32,
+    /// [`STATE_SAVE`] / [`STATE_LOAD`] once, from the overlay or the state controls.
+    pub state_op: i32,
+    /// The slot (1..=4) `state_op` acts on.
+    pub state_slot: i32,
+    /// The overlay's language is French.
+    pub ui_french: i32,
+    language: [c_char; 8],
+}
+
+impl Poll {
+    /// `game/language`: "" (the game decides) or a two-letter code.
+    pub fn language(&self) -> String {
+        let bytes: Vec<u8> = self
+            .language
+            .iter()
+            .take_while(|&&c| c != 0)
+            .map(|&c| c as u8)
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
 }
 
 type OpenFn = unsafe extern "C" fn(*const Config, *mut c_char, usize) -> *mut c_void;
@@ -60,13 +103,15 @@ type PollFn = unsafe extern "C" fn(*mut c_void, *mut Poll);
 type AudioOpenFn = unsafe extern "C" fn(*mut c_void) -> i32;
 type AudioStartFn = unsafe extern "C" fn(*mut c_void, AudioCallback, *mut c_void);
 type AudioCallback = unsafe extern "C" fn(*mut c_void, *mut f32, i32);
-type PresentFn = unsafe extern "C" fn(*mut c_void, *const u32, i32, i32);
+type PresentFn = unsafe extern "C" fn(*mut c_void, *const u32, i32, i32, i32, i32);
+type NotifyFn = unsafe extern "C" fn(*mut c_void, *const c_char, i32);
 
 pub struct Player {
     raw: *mut c_void,
     close: CloseFn,
     poll: PollFn,
     present: PresentFn,
+    notify: NotifyFn,
     audio_open: AudioOpenFn,
     audio_start: AudioStartFn,
     /// What the sound callback reads; the library stops calling it before it is let go.
@@ -84,6 +129,8 @@ pub struct Window<'a> {
     pub scale: u32,
     /// Command-line override of `video/fullscreen` (None = the setting).
     pub fullscreen: Option<bool>,
+    /// What this player honours ([`cap`]).
+    pub caps: u32,
 }
 
 fn library_name() -> &'static str {
@@ -134,6 +181,9 @@ impl Player {
             let present = *lib
                 .get::<PresentFn>(b"torec_player_present")
                 .map_err(|e| e.to_string())?;
+            let notify = *lib
+                .get::<NotifyFn>(b"torec_player_notify")
+                .map_err(|e| e.to_string())?;
             let audio_open = *lib
                 .get::<AudioOpenFn>(b"torec_player_audio_open")
                 .map_err(|e| e.to_string())?;
@@ -155,6 +205,7 @@ impl Player {
                 data_dir: data.as_ref().map_or(std::ptr::null(), |m| m.as_ptr()),
                 scale: w.scale as i32,
                 fullscreen: w.fullscreen.map_or(-1, |f| f as i32),
+                caps: w.caps,
             };
             let mut err = [0 as c_char; 512];
             let raw = open(&cfg, err.as_mut_ptr(), err.len());
@@ -166,6 +217,7 @@ impl Player {
                 close,
                 poll,
                 present,
+                notify,
                 audio_open,
                 audio_start,
                 audio_keep: None,
@@ -199,11 +251,34 @@ impl Player {
         Some(out)
     }
 
-    /// Shows a picture (0x00RRGGBB, `width` x `height`, top row first) with the overlay over it.
-    pub fn present(&mut self, pixels: &[u32], width: usize, height: usize) {
+    /// Shows a picture (0x00RRGGBB, `width` x `height`, top row first) with the overlay over it. `logical` is the picture's
+    /// size at one pixel per console pixel (`width` x `height` unless the picture is an internal resolution above 1).
+    pub fn present(
+        &mut self,
+        pixels: &[u32],
+        width: usize,
+        height: usize,
+        logical: (usize, usize),
+    ) {
         assert!(pixels.len() >= width * height);
         // SAFETY: the picture holds at least width x height pixels, checked above.
-        unsafe { (self.present)(self.raw, pixels.as_ptr(), width as i32, height as i32) };
+        unsafe {
+            (self.present)(
+                self.raw,
+                pixels.as_ptr(),
+                width as i32,
+                height as i32,
+                logical.0 as i32,
+                logical.1 as i32,
+            )
+        };
+    }
+
+    /// Tells the player (in the overlay's language): shown in the overlay's notice line, or as a toast over the picture.
+    pub fn notify(&mut self, message: &str, error: bool) {
+        let m = CString::new(message.replace('\0', "")).unwrap();
+        // SAFETY: `raw` is the open player, used from this thread only; the text is copied by the call.
+        unsafe { (self.notify)(self.raw, m.as_ptr(), error as i32) };
     }
 }
 

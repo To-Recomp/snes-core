@@ -59,6 +59,8 @@ pub struct SnesBus {
     pub ppu: Ppu,
     pub spc: Spc,
     pub fb: Vec<u32>,
+    /// The finer or wider picture drawn next to `fb` when a quality is set (not machine state).
+    pub hq: Option<snes_ppu::HqOut>,
     pub audio: Vec<i16>,
 
     // timing
@@ -189,6 +191,7 @@ impl SnesBus {
             cart,
             wram,
             wram_reads,
+            hq: _,
             ppu,
             spc,
             fb,
@@ -341,6 +344,7 @@ impl SnesBus {
             ppu: Ppu::new(),
             spc: Spc::new(),
             fb: vec![0; WIDTH * HEIGHT],
+            hq: None,
             audio: Vec::new(),
             clk: 0,
             total: 0,
@@ -578,7 +582,10 @@ impl SnesBus {
             Ev::Hblank => {
                 let visible = self.vstart - 1;
                 if self.v >= 1 && self.v <= visible {
-                    self.ppu.render_scanline(self.v, &mut self.fb);
+                    match self.hq.as_mut() {
+                        Some(h) => self.ppu.render_scanline_hq(self.v, &mut self.fb, h),
+                        None => self.ppu.render_scanline(self.v, &mut self.fb),
+                    }
                 }
                 if self.v < self.vstart {
                     self.hdma_run();

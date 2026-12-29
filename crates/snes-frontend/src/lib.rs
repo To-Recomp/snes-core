@@ -8,6 +8,7 @@ pub mod pad;
 pub mod player;
 pub mod resample;
 pub mod save;
+pub mod states;
 pub mod windowed;
 
 pub use headless::{run_headless, HeadlessOpts};

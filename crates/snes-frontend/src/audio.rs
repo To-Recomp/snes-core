@@ -34,6 +34,8 @@ pub struct AudioCounters {
 pub struct Pipe {
     queue: VecDeque<[i16; 2]>,
     rs: Resampler,
+    /// Emulation speed the sound follows: the source is consumed this many times faster (higher pitch), 1 = as it was made.
+    speed: f64,
     smooth: f64,
     started: bool,
     counters: Arc<AudioCounters>,
@@ -41,8 +43,12 @@ pub struct Pipe {
 
 /// Step multiplier for the resampler: above 1 when the queue is fuller than the target (consume faster), below 1 when emptier.
 pub fn rate_scale(fill: f64) -> f64 {
-    let t = TARGET_QUEUED as f64;
-    1.0 + ((fill - t) / t).clamp(-1.0, 1.0) * MAX_ADJUST
+    rate_scale_for(fill, TARGET_QUEUED as f64)
+}
+
+/// [`rate_scale`] around another target fill (the sound of a fast-forward holds `speed` times as many source frames for the same time).
+pub fn rate_scale_for(fill: f64, target: f64) -> f64 {
+    1.0 + ((fill - target) / target).clamp(-1.0, 1.0) * MAX_ADJUST
 }
 
 impl Pipe {
@@ -50,6 +56,7 @@ impl Pipe {
         Pipe {
             queue: VecDeque::with_capacity(MAX_QUEUED),
             rs: Resampler::new(AUDIO_RATE, device_rate),
+            speed: 1.0,
             smooth: TARGET_QUEUED as f64,
             started: false,
             counters,
@@ -74,23 +81,30 @@ impl Pipe {
         self.queue.len()
     }
 
-    /// Drop everything queued (fast-forward starts or ends) and prebuffer again.
+    /// Drop everything queued (fast-forward starts or ends, the game is paused) and prebuffer again: silence until then.
     pub fn clear(&mut self) {
         self.queue.clear();
         self.started = false;
     }
 
+    /// Play the queue `speed` times faster (the emulator now produces `speed` times as many samples per second).
+    pub fn set_speed(&mut self, speed: f64) {
+        self.speed = speed;
+    }
+
     /// Fill `out` with device-rate frames. Silence until the target has been queued once (no underrun at start-up).
     pub fn render(&mut self, out: &mut [[i16; 2]]) {
+        let target = TARGET_QUEUED as f64 * self.speed;
         if !self.started {
-            if self.queue.len() < TARGET_QUEUED {
+            if (self.queue.len() as f64) < target {
                 out.fill([0, 0]);
                 return;
             }
             self.started = true;
         }
         self.smooth += (self.queue.len() as f64 - self.smooth) * 0.05;
-        self.rs.set_scale(rate_scale(self.smooth));
+        self.rs
+            .set_scale(rate_scale_for(self.smooth, target) * self.speed);
         let mut under = 0u64;
         for o in out.iter_mut() {
             let q = &mut self.queue;
@@ -175,9 +189,14 @@ impl AudioOut {
         self.pipe.lock().unwrap().queued()
     }
 
-    /// Drop everything queued (fast-forward starts or ends) and prebuffer again.
+    /// Drop everything queued (fast-forward starts or ends, the game is paused) and prebuffer again.
     pub fn clear(&self) {
         self.pipe.lock().unwrap().clear();
+    }
+
+    /// Play at `speed` times the pitch and tempo (see [`Pipe::set_speed`]).
+    pub fn set_speed(&self, speed: f64) {
+        self.pipe.lock().unwrap().set_speed(speed);
     }
 
     pub fn counters(&self) -> &AudioCounters {
@@ -260,6 +279,42 @@ fn build<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fast-forward at 2x with the sound following (`set_speed`): twice the samples arrive per second and are played twice as
+    /// fast, so the queue neither runs dry nor overflows.
+    #[test]
+    fn sound_at_double_speed_neither_underruns_nor_drops() {
+        let counters = Arc::new(AudioCounters::default());
+        let dev_rate = 48_000u32;
+        let mut pipe = Pipe::new(dev_rate, counters.clone());
+        pipe.set_speed(2.0);
+        let frame_src = AUDIO_RATE as f64 / 60.0;
+        let (mut t_emu, mut src_owed, mut dev_owed) = (0.0f64, 0.0f64, 0.0f64);
+        let mut out = vec![[0i16; 2]; 64];
+        for ms in 0..20_000u32 {
+            let t = ms as f64 / 1000.0;
+            while t_emu <= t {
+                src_owed += frame_src;
+                let n = src_owed.floor() as usize;
+                src_owed -= n as f64;
+                pipe.push(&vec![100i16; n * 2]);
+                t_emu += 1.0 / 120.0;
+            }
+            dev_owed += dev_rate as f64 / 1000.0;
+            while dev_owed >= 1.0 {
+                let n = (dev_owed as usize).min(out.len());
+                pipe.render(&mut out[..n]);
+                dev_owed -= n as f64;
+            }
+        }
+        assert_eq!(counters.dropped_frames.load(Ordering::Relaxed), 0);
+        // Start-up prebuffering aside, the queue never ran dry.
+        assert!(
+            counters.underrun_frames.load(Ordering::Relaxed) < 200,
+            "underruns {}",
+            counters.underrun_frames.load(Ordering::Relaxed)
+        );
+    }
 
     /// A device clock that is `ppm` parts per million fast or slow against the emulator's clock must neither
     /// underrun nor drop audio over a minute, and the queue must settle near the target.

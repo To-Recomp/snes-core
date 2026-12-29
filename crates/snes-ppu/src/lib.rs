@@ -5,6 +5,7 @@
 //! [`Ppu::set_vblank`] and [`Ppu::render_scanline`].
 
 mod render;
+pub use render::{HqOut, WIDE_EXTRA};
 #[cfg(test)]
 mod render_ref;
 #[cfg(test)]
@@ -564,7 +565,12 @@ impl Ppu {
     /// Render scanline `y` (1-based as on hardware, 1..=224 or 1..=239) using the current register state into row `y-1` of `fb`
     /// (`WIDTH` x `HEIGHT`, XRGB8888). Hi-res output is box-filtered to 256 columns.
     pub fn render_scanline(&mut self, y: u16, fb: &mut [u32]) {
-        self.render(y, fb);
+        self.render(y, fb, None);
+    }
+
+    /// [`Ppu::render_scanline`], and the same line into `hq` (see [`HqOut`]).
+    pub fn render_scanline_hq(&mut self, y: u16, fb: &mut [u32], hq: &mut HqOut) {
+        self.render(y, fb, Some(hq));
     }
 
     /// 224 or 239 visible lines (SETINI bit 2).
@@ -576,6 +582,70 @@ impl Ppu {
     /// SETINI ($2133) as last written (debugging aid).
     pub fn setini(&self) -> u8 {
         self.setini
+    }
+
+    /// The whole tile map of BG `bg` (0-3) as the registers describe it now, drawn with its character data and palette
+    /// (debugging aid): returns (width, height, XRGB8888 pixels) of the 32x32 to 64x64 tile plane, 8x8 tiles, no scroll, no
+    /// priority, no mosaic; the scroll window and the tiles of the map's last tile in a row are for the caller to mark. Shows how
+    /// much of the plane beyond the 256x224 screen a game keeps filled, i.e. what a wider picture could show. BG modes 0-6.
+    pub fn debug_plane(&self, bg: usize) -> (usize, usize, Vec<u32>) {
+        let mode = (self.bgmode & 7) as usize;
+        let bpp = render::bpp(mode, bg);
+        let sc = self.bgsc[bg];
+        let (wide, tall) = (sc & 1 != 0, sc & 2 != 0);
+        let (tw, th) = (if wide { 64 } else { 32 }, if tall { 64 } else { 32 });
+        let base = ((sc & 0xFC) as usize) << 8;
+        let chr = (self.bgnba[bg] as usize) << 12;
+        let mut px = vec![0u32; tw * 8 * th * 8];
+        if bpp == 0 {
+            return (tw * 8, th * 8, px);
+        }
+        for ty in 0..th {
+            for tx in 0..tw {
+                let mut a = base + ((ty & 31) << 5) + (tx & 31);
+                if tx & 32 != 0 {
+                    a += 0x400;
+                }
+                if ty & 32 != 0 {
+                    a += if wide { 0x800 } else { 0x400 };
+                }
+                let e = self.vram[a & 0x7FFF] as usize;
+                for iy in 0..8 {
+                    for ix in 0..8 {
+                        let (fx, fy) = (
+                            if e & 0x4000 != 0 { 7 - ix } else { ix },
+                            if e & 0x8000 != 0 { 7 - iy } else { iy },
+                        );
+                        let t = chr + (e & 0x3FF) * bpp * 4 + fy;
+                        let mut p = 0usize;
+                        for k in 0..bpp / 2 {
+                            let w = self.vram[(t + k * 8) & 0x7FFF] as usize;
+                            let b = 7 - fx;
+                            p |= (((w >> b) & 1) | (((w >> (8 + b)) & 1) << 1)) << (2 * k);
+                        }
+                        let pal = (e >> 10) & 7;
+                        let idx = match bpp {
+                            2 => (if mode == 0 { bg * 32 } else { 0 }) + pal * 4 + p,
+                            4 => pal * 16 + p,
+                            _ => p,
+                        };
+                        let c = self.cgram[idx & 255] as u32;
+                        let ch = |v: u32| (v << 3) | (v >> 2);
+                        px[(ty * 8 + iy) * tw * 8 + tx * 8 + ix] = if p == 0 {
+                            0x00202020
+                        } else {
+                            ch(c & 31) << 16 | ch((c >> 5) & 31) << 8 | ch((c >> 10) & 31)
+                        };
+                    }
+                }
+            }
+        }
+        (tw * 8, th * 8, px)
+    }
+
+    /// Horizontal and vertical scroll of BG `bg` (0-3), pixels (debugging aid).
+    pub fn debug_scroll(&self, bg: usize) -> (u16, u16) {
+        (self.hofs[bg] & 0x3FF, self.vofs[bg] & 0x3FF)
     }
 
     /// One-line summary of the display registers (debugging aid): mode, layers, windows, color math, hi-res/interlace bits.

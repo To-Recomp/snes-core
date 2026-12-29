@@ -22,16 +22,25 @@ pub struct HeadlessOpts {
     pub load_state: Option<PathBuf>,
     /// `--save-state`: write a save state after this frame (1-based) of the run.
     pub save_state: Option<(u64, PathBuf)>,
+    /// `--hash-log`: one line per frame, `frame frame-hash audio-hash` (frame = 1-based, from the loaded state when there is one).
+    pub hash_log: Option<PathBuf>,
+    /// `--quality`: internal resolution 1..=4 and the wide aspect: what the dumped pictures show (the hashes stay the console's).
+    pub quality: (usize, bool),
 }
 
 /// Write the first `rows` rows of `fb` as an RGB PNG.
 pub fn write_png(path: &Path, fb: &[u32], rows: usize) -> Result<(), String> {
-    let mut rgb = Vec::with_capacity(FB_W * rows * 3);
-    for &p in fb.iter().take(FB_W * rows) {
+    write_png_sized(path, fb, FB_W, rows)
+}
+
+/// Write the first `rows` rows of `width` pixels of `fb` as an RGB PNG.
+pub fn write_png_sized(path: &Path, fb: &[u32], width: usize, rows: usize) -> Result<(), String> {
+    let mut rgb = Vec::with_capacity(width * rows * 3);
+    for &p in fb.iter().take(width * rows) {
         rgb.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
     }
     let f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), FB_W as u32, rows as u32);
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), width as u32, rows as u32);
     enc.set_color(png::ColorType::Rgb);
     enc.set_depth(png::BitDepth::Eight);
     let mut w = enc.write_header().map_err(|e| e.to_string())?;
@@ -76,6 +85,8 @@ pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u
         snes.load_state(&d)
             .map_err(|e| format!("{}: {e}", p.display()))?;
     }
+    snes.set_quality(o.quality.0, o.quality.1);
+    let mut hash_log = String::new();
     o.pokes.sort_by_key(|p| p.frame);
     let mut next_poke = 0;
     let (mut fh, mut ah) = (FNV_INIT, FNV_INIT);
@@ -101,20 +112,28 @@ pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u
                 ));
             }
         }
-        if let Some((at, p)) = &o.save_state {
-            if *at == f {
-                std::fs::write(p, snes.save_state())
-                    .map_err(|e| format!("{}: {e}", p.display()))?;
-            }
-        }
         let rows = snes.visible_lines();
+        let (mut frame_h, mut audio_h) = (FNV_INIT, FNV_INIT);
         for p in &snes.fb()[..FB_W * rows] {
             fh = fnv1a(fh, &p.to_le_bytes());
+            frame_h = fnv1a(frame_h, &p.to_le_bytes());
         }
         buf.clear();
         snes.take_audio(&mut buf);
         for s in &buf {
             ah = fnv1a(ah, &s.to_le_bytes());
+            audio_h = fnv1a(audio_h, &s.to_le_bytes());
+        }
+        if o.hash_log.is_some() {
+            hash_log.push_str(&format!("{f} {frame_h:016x} {audio_h:016x}\n"));
+        }
+        // After the sound of the frame was taken: the state has none pending, so a run resumed from it hashes what the
+        // uninterrupted run hashes from the next frame on.
+        if let Some((at, p)) = &o.save_state {
+            if *at == f {
+                std::fs::write(p, snes.save_state())
+                    .map_err(|e| format!("{}: {e}", p.display()))?;
+            }
         }
         if o.wav.is_some() {
             audio.extend_from_slice(&buf);
@@ -125,9 +144,16 @@ pub fn run_headless(mut snes: snes::Snes, mut o: HeadlessOpts) -> Result<(u64, u
                 None => f == o.frames,
             };
             if due && f >= o.dump_from {
-                write_png(&d.join(format!("frame_{f:06}.png")), snes.fb(), rows)?;
+                let path = d.join(format!("frame_{f:06}.png"));
+                match snes.hq_fb() {
+                    Some((px, w, h)) => write_png_sized(&path, px, w, h)?,
+                    None => write_png(&path, snes.fb(), rows)?,
+                }
             }
         }
+    }
+    if let Some(p) = &o.hash_log {
+        std::fs::write(p, &hash_log).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     if let Some(p) = &o.wav {
         std::fs::write(p, wav_bytes(&audio)).map_err(|e| format!("{}: {e}", p.display()))?;

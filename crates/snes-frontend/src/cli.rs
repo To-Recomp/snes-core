@@ -6,7 +6,7 @@ use std::path::PathBuf;
 fn usage(prog: &str) -> String {
     format!(
         "usage: {prog} <rom.sfc|rom.smc> [--headless] [--frames N] [--script keys.txt] [--dump-every K] \
-[--dump-from N] [--dump-dir DIR] [--wav FILE] [--stats] [--poke FRAME:ADDR:VAL]... [--load-state FILE] [--save-state FRAME:FILE] [--no-audio] [--scale N] [--fullscreen] [--window] [--speed X] [--save FILE]\n\
+[--dump-from N] [--dump-dir DIR] [--wav FILE] [--stats] [--poke FRAME:ADDR:VAL]... [--load-state FILE] [--save-state FRAME:FILE] [--hash-log FILE] [--quality SCALE[,wide]] [--no-audio] [--scale N] [--fullscreen] [--window] [--speed X] [--save FILE]\n\
   --speed X       window: emulation speed against real time (1 = real time, 0 = as fast as possible without sound); Tab held = 4x\n\
   --window        open the window even with --script/--frames/--wav/--poke (the script replaces keyboard and pad, --frames closes the window,\n\
                   --wav records what is sent to the sound device)\n\
@@ -16,6 +16,9 @@ fn usage(prog: &str) -> String {
   --coverage FILE write the executed instruction starts (addr e m x, first-seen order) to FILE; interpreter only, headless\n\
   --load-state F  restore a save state (written by --save-state or a session) before frame 1; script and --poke frames count from there (headless)
   --save-state N:F write a save state after frame N (headless); a state is tied to the ROM, works lifted or --interp, and is a scratch file
+  --hash-log F    write `frame frame-hash audio-hash` per frame to F (headless); frames count from the loaded state\n\
+  --quality S[,wide]  headless: dump pictures at S times the size (1..4), `wide` adds columns at each side; Mode 7 (the world map) is\n\
+                  sampled finer and shows the plane beyond the edges, other scenes are repeated pixels (bars at the sides when wide)\n\
   script: one `frame keys_hex` per line (held until the next line); keys B=8000 Y=4000 Select=2000 Start=1000 Up=0800 Down=0400 Left=0200 Right=0100 A=0080 X=0040 L=0020 R=0010\n\
   --poke: write WRAM byte ADDR (hex, 17-bit offset or $7E0000.. address) to VAL (hex) before FRAME runs; cheating to reach game states"
     )
@@ -73,6 +76,22 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
                 let (n, f) = v.split_once(':').ok_or("--save-state wants FRAME:FILE")?;
                 h.save_state = Some((n.parse().map_err(|_| "bad --save-state frame")?, f.into()));
             }
+            "--hash-log" => h.hash_log = Some(val("--hash-log")?.into()),
+            "--quality" => {
+                let v = val("--quality")?;
+                let (n, wide) = match v.split_once(',') {
+                    Some((n, "wide")) => (n, true),
+                    Some(_) => return Err("--quality wants SCALE or SCALE,wide".into()),
+                    None => (v.as_str(), false),
+                };
+                h.quality = (
+                    n.parse()
+                        .ok()
+                        .filter(|n| (1..=4).contains(n))
+                        .ok_or("--quality scale is 1 to 4")?,
+                    wide,
+                );
+            }
             "--wav" => h.wav = Some(val("--wav")?.into()),
             "--stats" => {
                 h.stats = true;
@@ -110,6 +129,7 @@ pub fn run(prog: &str, provider: Option<&dyn snes::CodeProvider>) -> Result<(), 
         || h.coverage.is_some()
         || h.load_state.is_some()
         || h.save_state.is_some()
+        || h.hash_log.is_some()
     {
         headless = true;
     }

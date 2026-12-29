@@ -13,7 +13,7 @@ pub use lift::{
     INT,
 };
 pub use snes_cpu::Cpu;
-pub use snes_ppu::{HEIGHT, WIDTH};
+pub use snes_ppu::{HqOut, HEIGHT, WIDE_EXTRA, WIDTH};
 pub use snes_spc::SAMPLE_RATE;
 
 use snes_cpu::Bus;
@@ -249,6 +249,26 @@ impl Snes {
     /// `WIDTH` x `HEIGHT` XRGB8888, row 0 = scanline 1.
     pub fn fb(&self) -> &[u32] {
         &self.bus.fb
+    }
+
+    /// Draw a finer and/or wider picture next to [`Snes::fb`] from the next frame on: `scale` 1..=4 times the size, `wide`
+    /// with [`snes_ppu::WIDE_EXTRA`] more columns on each side. Mode 7 (the world map) is sampled at the finer grid and shows
+    /// the plane beyond the screen's edges; every other scene is the console's picture repeated and, when wide, centred
+    /// between black bars. `fb` itself, the machine and its state are unchanged. (1, false) turns it off.
+    pub fn set_quality(&mut self, scale: usize, wide: bool) {
+        let scale = scale.clamp(1, 4);
+        self.bus.hq = match (scale, wide, self.bus.hq.as_ref()) {
+            (1, false, _) => None,
+            (_, _, Some(h)) if h.scale == scale && h.wide == wide => return,
+            _ => Some(snes_ppu::HqOut::new(scale, wide)),
+        };
+    }
+
+    /// The picture of [`Snes::set_quality`] with its width and height in pixels (None when it is off).
+    pub fn hq_fb(&self) -> Option<(&[u32], usize, usize)> {
+        let h = self.bus.hq.as_ref()?;
+        let rows = self.visible_lines();
+        Some((h.pixels(rows), h.width(), rows * h.scale))
     }
 
     /// 224 or 239 meaningful rows.
