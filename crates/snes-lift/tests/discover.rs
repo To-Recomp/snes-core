@@ -166,7 +166,7 @@ fn barriers_end_blocks_before_them() {
         (0xDB, 1),
     ] {
         let mut code = vec![0xEA, op];
-        code.extend(std::iter::repeat(0).take(n - 1));
+        code.extend(std::iter::repeat_n(0, n - 1));
         code.extend_from_slice(&[0xEA, 0x60]);
         let d = discover(&rom(&code), &[seed(0x8000, 0)]);
         assert_eq!(lens(at(&d, 0x8000, 0)), vec![1], "op {op:02x}");

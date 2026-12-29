@@ -276,7 +276,7 @@ impl Dsp {
             return false;
         }
         let r = rate as usize;
-        (counter as u32 + RATE_OFFSET[r] as u32) % RATE_PERIOD[r] as u32 == 0
+        (counter as u32 + RATE_OFFSET[r] as u32).is_multiple_of(RATE_PERIOD[r] as u32)
     }
 
     fn step_env(&mut self, v: usize) {
@@ -705,8 +705,8 @@ mod tests {
         let s1 = 2 * (4 << 11);
         let g = gauss_interp(&[0, s1, 0, 0], 0);
         let env = 0x7F0;
-        let out = ((g * env) >> 11) as i32;
-        let l = clamp16(((out * 0x7F) >> 7) as i32);
+        let out = (g * env) >> 11;
+        let l = clamp16((out * 0x7F) >> 7);
         let expect = ((l * 0x7F) >> 7) as i16;
         assert_eq!(first, expect);
     }

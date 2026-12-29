@@ -165,7 +165,7 @@ fn mul_value(a: u8, b: u8, steps: u32) -> u16 {
         0xFF
     } else {
         (1u32 << steps) - 1
-    } as u32;
+    };
     (a as u32 * (b as u32 & bits)) as u16
 }
 
@@ -1507,7 +1507,7 @@ mod tests {
         // frame 2 (odd_frame toggles at wrap) one of the two had the 1360 line
         let two = b.total - t0;
         assert!(
-            two >= 2 * 262 * 1364 - 4 && two < 2 * 262 * 1364 + 12,
+            (2 * 262 * 1364 - 4..2 * 262 * 1364 + 12).contains(&two),
             "{two}"
         );
     }
@@ -1622,7 +1622,7 @@ mod tests {
         // 8 clocks start + 8 channel + 8/byte + the write cycle + the read cycles
         let spent = b.total - t;
         assert!(
-            spent >= 8 + 8 + 64 && spent < 8 + 8 + 64 + 8 + 40 + 40,
+            (8 + 8 + 64..8 + 8 + 64 + 8 + 40 + 40).contains(&spent),
             "{spent}"
         );
     }
@@ -1806,7 +1806,7 @@ mod tests {
         let idles_in_frame = |hdma: bool| {
             let mut b = bus();
             let mut t = vec![0xFFu8];
-            t.extend(std::iter::repeat(0x01).take(127));
+            t.extend(std::iter::repeat_n(0x01, 127));
             t.push(0);
             put(&mut b, 0x70_0400, &t);
             wmadd(&mut b, 0x3200);

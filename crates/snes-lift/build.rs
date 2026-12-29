@@ -27,7 +27,7 @@ fn main() {
             ctx: if e {
                 decode::CTX_E
             } else {
-                (m as u8) * decode::CTX_M | (x as u8) * decode::CTX_X
+                ((m as u8) * decode::CTX_M) | ((x as u8) * decode::CTX_X)
             },
         })
         .collect();

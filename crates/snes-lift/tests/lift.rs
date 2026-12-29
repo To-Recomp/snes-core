@@ -76,7 +76,6 @@ fn synthetic_program_is_identical_interpreted_lifted_and_verified() {
     );
     assert_ne!(w(&interp, 0x10), 0, "counter");
     assert_ne!(w(&interp, 0x1E), 0, "ran the indirect-jump target");
-    assert_eq!(interp.peek_wram(0x22) | 0, interp.peek_wram(0x22));
     assert_ne!(
         interp.peek_wram(0x1C) | interp.peek_wram(0x1D),
         0,
@@ -187,7 +186,7 @@ fn coverage_lists_executed_starts_in_first_seen_order_and_counts_lifted_code() {
         .iter()
         .map(|&(addr, _, m, x)| snes_lift::Seed {
             addr,
-            ctx: (m as u8) * snes::CTX_M | (x as u8) * snes::CTX_X,
+            ctx: ((m as u8) * snes::CTX_M) | ((x as u8) * snes::CTX_X),
         })
         .chain(snes_lift::seeds::vector_seeds(&cart))
         .collect();
@@ -196,10 +195,7 @@ fn coverage_lists_executed_starts_in_first_seen_order_and_counts_lifted_code() {
     // Without the indirect-jump seed the harvest finds exactly that entry point.
     let without: Vec<_> = snes_lift::seeds::vector_seeds(&cart);
     let found = snes_lift::seeds::harvest(&cart, &without, &executed);
-    assert!(
-        found.iter().any(|s| s.addr == seeds[0].0 as u32),
-        "{found:?}"
-    );
+    assert!(found.iter().any(|s| s.addr == seeds[0].0), "{found:?}");
 }
 
 /// Run `frames` frames collecting the audio.

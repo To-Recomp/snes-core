@@ -137,7 +137,6 @@ const SPREAD: [u64; 256] = {
 struct BgGeom {
     mode: usize,
     bg: usize,
-    bpp: usize,
     cols: usize,
     chr: usize,
     base: usize,
@@ -277,12 +276,12 @@ impl Ppu {
             for x in 0..256 {
                 let mut m = 0u8;
                 let mut s = 0u8;
-                for l in 0..5 {
+                for (l, w) in win.iter().enumerate().take(5) {
                     let b = 1u8 << l;
-                    if self.tm & b != 0 && !(self.tmw & b != 0 && win[l][x]) {
+                    if self.tm & b != 0 && !(self.tmw & b != 0 && w[x]) {
                         m |= b;
                     }
-                    if self.ts & b != 0 && !(self.tsw & b != 0 && win[l][x]) {
+                    if self.ts & b != 0 && !(self.tsw & b != 0 && w[x]) {
                         s |= b;
                     }
                 }
@@ -370,10 +369,9 @@ impl Ppu {
             }
         }
         if wide {
-            for x in 0..256 {
+            for (x, o) in out.iter_mut().enumerate().take(256) {
                 let (a, b) = (chan(color_at(2 * x)), chan(color_at(2 * x + 1)));
-                out[x] =
-                    (((a[0] + b[0]) / 2) << 16) | (((a[1] + b[1]) / 2) << 8) | ((a[2] + b[2]) / 2);
+                *o = (((a[0] + b[0]) / 2) << 16) | (((a[1] + b[1]) / 2) << 8) | ((a[2] + b[2]) / 2);
             }
         } else {
             // Normal width: composite whole layers over the line (vectorizable), then color math per pixel.
@@ -646,6 +644,7 @@ impl Ppu {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pick(
         &self,
         order: &[(u8, u8)],
@@ -841,7 +840,6 @@ impl Ppu {
             let g = BgGeom {
                 mode,
                 bg,
-                bpp,
                 cols,
                 chr,
                 base,

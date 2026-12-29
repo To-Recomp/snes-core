@@ -167,7 +167,7 @@ impl Cartridge {
                 continue;
             }
             let s = score(&data, base, map);
-            if s != i32::MIN && best.map_or(true, |b| s > b.0) {
+            if s != i32::MIN && best.is_none_or(|b| s > b.0) {
                 best = Some((s, map, base));
             }
         }
